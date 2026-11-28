@@ -37,6 +37,51 @@ def _module_ids(conn, module_id: int) -> list[int]:
     return [item["id"] for item in rows]
 
 
+def _build_card_filters(
+    conn: sqlite3.Connection,
+    module_id: int | None,
+    status: list[str] | None,
+    flagged: bool,
+    q: str | None,
+    sort: str,
+) -> tuple[str, list, bool] | None:
+    if sort not in SORTS:
+        raise HTTPException(status_code=400, detail="不支持的排序方式")
+    if status is not None and any(item not in STATUSES for item in status):
+        raise HTTPException(status_code=400, detail="不支持的状态")
+
+    where: list[str] = []
+    params: list = []
+
+    if module_id is not None:
+        ids = _module_ids(conn, module_id)
+        if not ids:
+            return None
+        placeholders = ",".join("?" for _ in ids)
+        where.append(f"kp.module_id IN ({placeholders})")
+        params.extend(ids)
+
+    if status:
+        placeholders = ",".join("?" for _ in status)
+        where.append(f"kp.status IN ({placeholders})")
+        params.extend(status)
+
+    if q and q.strip():
+        pattern = f"%{_like_escape(q.strip())}%"
+        where.append(
+            "(kp.front_md LIKE ? ESCAPE '\\' OR kp.back_md LIKE ? ESCAPE '\\')"
+        )
+        params.extend([pattern, pattern])
+
+    if flagged:
+        where.append(
+            "(COALESCE(s.anki_flag, 0) > 0 OR COALESCE(s.flag_clear_pending, 0) > 0)"
+        )
+
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    return clause, params, flagged
+
+
 @router.get("/cards")
 def list_cards(
     module_id: int | None = None,
@@ -47,41 +92,11 @@ def list_cards(
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ) -> dict:
-    if sort not in SORTS:
-        raise HTTPException(status_code=400, detail="不支持的排序方式")
-    if status is not None and any(item not in STATUSES for item in status):
-        raise HTTPException(status_code=400, detail="不支持的状态")
-
-    where: list[str] = []
-    params: list = []
-
     with closing(connect()) as conn:
-        if module_id is not None:
-            ids = _module_ids(conn, module_id)
-            if not ids:
-                return {"items": [], "total": 0, "page": page, "page_size": page_size}
-            placeholders = ",".join("?" for _ in ids)
-            where.append(f"kp.module_id IN ({placeholders})")
-            params.extend(ids)
-
-        if status:
-            placeholders = ",".join("?" for _ in status)
-            where.append(f"kp.status IN ({placeholders})")
-            params.extend(status)
-
-        if q and q.strip():
-            pattern = f"%{_like_escape(q.strip())}%"
-            where.append(
-                "(kp.front_md LIKE ? ESCAPE '\\' OR kp.back_md LIKE ? ESCAPE '\\')"
-            )
-            params.extend([pattern, pattern])
-
-        if flagged:
-            where.append(
-                "(COALESCE(s.anki_flag, 0) > 0 OR COALESCE(s.flag_clear_pending, 0) > 0)"
-            )
-
-        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        built = _build_card_filters(conn, module_id, status, flagged, q, sort)
+        if built is None:
+            return {"items": [], "total": 0, "page": page, "page_size": page_size}
+        clause, params, _ = built
 
         total = conn.execute(
             f"""
@@ -123,6 +138,53 @@ def list_cards(
         "page": page,
         "page_size": page_size,
     }
+
+
+@router.get("/cards/ids")
+def list_card_ids(
+    module_id: int | None = None,
+    status: list[str] | None = Query(None),
+    flagged: bool = False,
+    q: str | None = None,
+    sort: str = "updated_desc",
+) -> dict:
+    """返回当前筛选条件下的完整有序卡片 ID，供编辑页跨页上下张导航。"""
+    with closing(connect()) as conn:
+        built = _build_card_filters(conn, module_id, status, flagged, q, sort)
+        if built is None:
+            return {"ids": []}
+        clause, params, need_sync_join = built
+        sync_join = (
+            """
+            LEFT JOIN (
+                SELECT kp_id, MAX(anki_flag) AS anki_flag,
+                       MAX(flag_clear_pending) AS flag_clear_pending
+                FROM anki_sync GROUP BY kp_id
+            ) s ON s.kp_id = kp.id
+            """
+            if need_sync_join
+            else ""
+        )
+        sort_cols = (
+            ""
+            if sort == "updated_desc"
+            else """
+                   , (SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id) AS mention_count
+                   , (SELECT MAX(me.created_at) FROM mention me WHERE me.kp_id = kp.id)
+                       AS last_mention_at
+            """
+        )
+        rows = conn.execute(
+            f"""
+            SELECT kp.id {sort_cols}
+            FROM knowledge_point kp
+            {sync_join}
+            {clause}
+            ORDER BY {SORTS[sort]}
+            """,
+            params,
+        ).fetchall()
+    return {"ids": [int(row["id"]) for row in rows]}
 
 
 def _fetch_detail(conn: sqlite3.Connection, card_id: int) -> dict:

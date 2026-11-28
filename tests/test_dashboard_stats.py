@@ -12,6 +12,7 @@ from cardmine import config, db  # noqa: E402
 from cardmine.anki import targets  # noqa: E402
 from cardmine.anki.client import AnkiError  # noqa: E402
 from cardmine.api import anki as anki_api  # noqa: E402
+from cardmine.api import cards as cards_api  # noqa: E402
 from cardmine.api import stats  # noqa: E402
 from cardmine.importer.textfmt import normalize_front  # noqa: E402
 
@@ -216,3 +217,22 @@ class DashboardStatsTest(unittest.TestCase):
             self.assertEqual(full_res["fields"], ["Front", "Back"])
             self.assertEqual(len(calls), 2)
             self.assertEqual(calls[1][0], "validate")
+
+    def test_list_card_ids_matches_paginated_cards_order(self):
+        id1 = self._add_card("问题1", "回答1", status="draft")
+        id2 = self._add_card("问题2", "回答2", status="draft")
+        id3 = self._add_card("问题3", "回答3", status="ready")
+        id4 = self._add_card("问题4", "回答4", status="draft")
+
+        page1 = cards_api.list_cards(
+            status=["draft"], sort="updated_desc", page=1, page_size=2
+        )
+        page2 = cards_api.list_cards(
+            status=["draft"], sort="updated_desc", page=2, page_size=2
+        )
+        expected = [item["id"] for item in page1["items"] + page2["items"]]
+        self.assertEqual(expected, [id4, id2, id1])
+        self.assertNotIn(id3, expected)
+
+        all_ids = cards_api.list_card_ids(status=["draft"], sort="updated_desc")["ids"]
+        self.assertEqual(all_ids, expected)

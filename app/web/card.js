@@ -819,33 +819,98 @@ function markClean() {
   updateDirty();
 }
 
-function renderCardQueueNav() {
-  let ids = [];
+function readCardQueue() {
   try {
     const raw = JSON.parse(
-      sessionStorage.getItem("cardmine.cards.queue") || "[]",
+      sessionStorage.getItem("cardmine.cards.queue") || "null",
     );
-    if (Array.isArray(raw)) ids = raw.map(Number).filter(Number.isInteger);
+    if (Array.isArray(raw)) {
+      return {
+        ids: raw.map(Number).filter(Number.isInteger),
+        query: "",
+        pageSize: 20,
+        full: true,
+      };
+    }
+    if (raw && Array.isArray(raw.ids)) {
+      return {
+        ids: raw.ids.map(Number).filter(Number.isInteger),
+        query: typeof raw.query === "string" ? raw.query : "",
+        pageSize: Number(raw.pageSize) > 0 ? Number(raw.pageSize) : 20,
+        full: Boolean(raw.full),
+      };
+    }
   } catch {
-    ids = [];
+    /* 隐私模式下忽略 */
   }
+  return { ids: [], query: "", pageSize: 20, full: true };
+}
+
+function syncListPageForIndex(index, pageSize) {
+  if (index < 0) return;
+  try {
+    const saved = JSON.parse(
+      sessionStorage.getItem("cardmine.cards.filters") || "null",
+    );
+    if (!saved || typeof saved !== "object") return;
+    saved.page = Math.floor(index / pageSize) + 1;
+    sessionStorage.setItem("cardmine.cards.filters", JSON.stringify(saved));
+  } catch {
+    /* 忽略 */
+  }
+}
+
+function applyCardQueueNav(queue) {
+  const { ids, pageSize, full } = queue;
   const index = ids.indexOf(cardId);
   if (index === -1) {
     prevCardLink.hidden = true;
     nextCardLink.hidden = true;
-    return;
+    return false;
   }
+  if (full) syncListPageForIndex(index, pageSize);
+
   if (index > 0) {
     prevCardLink.href = `/cards/${ids[index - 1]}`;
+    prevCardLink.title = `上一张（${index} / ${ids.length}）`;
     prevCardLink.hidden = false;
   } else {
     prevCardLink.hidden = true;
   }
   if (index < ids.length - 1) {
     nextCardLink.href = `/cards/${ids[index + 1]}`;
+    nextCardLink.title = `下一张（${index + 2} / ${ids.length}）`;
     nextCardLink.hidden = false;
   } else {
     nextCardLink.hidden = true;
+  }
+  return true;
+}
+
+async function renderCardQueueNav() {
+  const queue = readCardQueue();
+  applyCardQueueNav(queue);
+  if (!queue.full && queue.query) {
+    try {
+      const data = await window.cm.fetchJSON(`/api/cards/ids?${queue.query}`);
+      const fullQueue = {
+        ids: (data.ids || []).map(Number).filter(Number.isInteger),
+        query: queue.query,
+        pageSize: queue.pageSize,
+        full: true,
+      };
+      try {
+        sessionStorage.setItem(
+          "cardmine.cards.queue",
+          JSON.stringify(fullQueue),
+        );
+      } catch {
+        /* 忽略 */
+      }
+      applyCardQueueNav(fullQueue);
+    } catch {
+      /* 保留当前页队列 */
+    }
   }
 }
 
