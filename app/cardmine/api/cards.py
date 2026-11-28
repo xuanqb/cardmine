@@ -1,5 +1,8 @@
+import base64
+import json
 import sqlite3
 from contextlib import closing
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -14,10 +17,85 @@ router = APIRouter(prefix="/api", tags=["cards"])
 
 SORTS = {
     "updated_desc": "kp.updated_at DESC, kp.id DESC",
-    "mentions_desc": "mention_count DESC, kp.updated_at DESC",
-    "recent_desc": "(last_mention_at IS NULL), last_mention_at DESC, kp.updated_at DESC",
+    "mentions_desc": "mention_count DESC, kp.updated_at DESC, kp.id DESC",
+    "recent_desc": "(last_mention_at IS NULL), last_mention_at DESC, kp.updated_at DESC, kp.id DESC",
+}
+BASE_SORTS = {
+    "mentions_desc": "mention_count DESC, updated_at DESC, id DESC",
+    "recent_desc": "(last_mention_at IS NULL), last_mention_at DESC, updated_at DESC, id DESC",
+}
+BASE_REVERSE_SORTS = {
+    "mentions_desc": "mention_count ASC, updated_at ASC, id ASC",
+    "recent_desc": "(last_mention_at IS NOT NULL), last_mention_at ASC, updated_at ASC, id ASC",
 }
 STATUSES = {"draft", "ready", "archived"}
+
+
+def _encode_cursor(sort: str, row: sqlite3.Row | dict) -> str:
+    payload: dict = {
+        "s": sort,
+        "id": int(row["id"]),
+        "u": row["updated_at"],
+    }
+    if sort == "mentions_desc":
+        payload["mc"] = int(row["mention_count"] or 0)
+    elif sort == "recent_desc":
+        payload["lm"] = row["last_mention_at"]
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(token: str, expected_sort: str) -> dict:
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        data = json.loads(
+            base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="无效的分页游标") from exc
+    if not isinstance(data, dict) or data.get("s") != expected_sort:
+        raise HTTPException(status_code=400, detail="游标与排序方式不匹配")
+    if not isinstance(data.get("id"), int) or not isinstance(data.get("u"), str):
+        raise HTTPException(status_code=400, detail="无效的分页游标")
+    if expected_sort == "mentions_desc" and not isinstance(data.get("mc"), int):
+        raise HTTPException(status_code=400, detail="无效的分页游标")
+    if expected_sort == "recent_desc" and "lm" not in data:
+        raise HTTPException(status_code=400, detail="无效的分页游标")
+    return data
+
+
+def _cursor_condition(
+    sort: str, direction: str, cursor: dict, prefix: str = ""
+) -> tuple[str, list]:
+    op = "<" if direction == "after" else ">"
+    u_col = f"{prefix}updated_at"
+    id_col = f"{prefix}id"
+    u_cond = f"({u_col} {op} ? OR ({u_col} = ? AND {id_col} {op} ?))"
+    u_params = [cursor["u"], cursor["u"], cursor["id"]]
+    if sort == "updated_desc":
+        return u_cond, u_params
+    if sort == "mentions_desc":
+        mc = cursor["mc"]
+        return (
+            f"(mention_count {op} ? OR (mention_count = ? AND {u_cond}))",
+            [mc, mc, *u_params],
+        )
+    lm = cursor["lm"]
+    if direction == "after":
+        if lm is not None:
+            return (
+                f"(last_mention_at IS NULL OR last_mention_at < ? "
+                f"OR (last_mention_at = ? AND {u_cond}))",
+                [lm, lm, *u_params],
+            )
+        return f"(last_mention_at IS NULL AND {u_cond})", u_params
+    if lm is not None:
+        return (
+            f"(last_mention_at IS NOT NULL AND (last_mention_at > ? "
+            f"OR (last_mention_at = ? AND {u_cond})))",
+            [lm, lm, *u_params],
+        )
+    return f"(last_mention_at IS NOT NULL OR {u_cond})", u_params
 
 
 def _like_escape(value: str) -> str:
@@ -85,17 +163,24 @@ def _build_card_filters(
 @router.get("/cards")
 def list_cards(
     module_id: int | None = None,
-    status: list[str] | None = Query(None),
+    status: Annotated[list[str] | None, Query()] = None,
     flagged: bool = False,
     q: str | None = None,
     sort: str = "updated_desc",
-    page: int = Query(1, ge=1),
-    page_size: int = Query(20, ge=1, le=100),
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
     with closing(connect()) as conn:
         built = _build_card_filters(conn, module_id, status, flagged, q, sort)
         if built is None:
-            return {"items": [], "total": 0, "page": page, "page_size": page_size}
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "head_cursor": None,
+                "tail_cursor": None,
+            }
         clause, params, _ = built
 
         total = conn.execute(
@@ -137,22 +222,37 @@ def list_cards(
         "total": total,
         "page": page,
         "page_size": page_size,
+        "head_cursor": _encode_cursor(sort, rows[0]) if rows else None,
+        "tail_cursor": _encode_cursor(sort, rows[-1]) if rows else None,
     }
 
 
 @router.get("/cards/ids")
 def list_card_ids(
     module_id: int | None = None,
-    status: list[str] | None = Query(None),
+    status: Annotated[list[str] | None, Query()] = None,
     flagged: bool = False,
     q: str | None = None,
     sort: str = "updated_desc",
+    after: str | None = None,
+    before: str | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
 ) -> dict:
-    """返回当前筛选条件下的完整有序卡片 ID，供编辑页跨页上下张导航。"""
+    """返回当前筛选条件下的有序卡片 ID（支持游标切片，供编辑页跨页上下张导航）。"""
+    if after and before:
+        raise HTTPException(status_code=400, detail="after 与 before 不能同时使用")
+    direction = "before" if before else "after"
+    cursor = _decode_cursor(before or after, sort) if (before or after) else None
+
     with closing(connect()) as conn:
         built = _build_card_filters(conn, module_id, status, flagged, q, sort)
         if built is None:
-            return {"ids": []}
+            return {
+                "ids": [],
+                "head_cursor": None,
+                "tail_cursor": None,
+                "has_more": False,
+            }
         clause, params, need_sync_join = built
         sync_join = (
             """
@@ -165,26 +265,67 @@ def list_card_ids(
             if need_sync_join
             else ""
         )
-        sort_cols = (
-            ""
-            if sort == "updated_desc"
-            else """
-                   , (SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id) AS mention_count
-                   , (SELECT MAX(me.created_at) FROM mention me WHERE me.kp_id = kp.id)
-                       AS last_mention_at
-            """
-        )
-        rows = conn.execute(
-            f"""
-            SELECT kp.id {sort_cols}
-            FROM knowledge_point kp
-            {sync_join}
-            {clause}
-            ORDER BY {SORTS[sort]}
-            """,
-            params,
-        ).fetchall()
-    return {"ids": [int(row["id"]) for row in rows]}
+        limit_sql = "LIMIT ?" if limit is not None else ""
+        limit_params = [limit + 1] if limit is not None else []
+
+        if sort == "updated_desc":
+            where_parts = [clause[6:]] if clause else []
+            sql_params = list(params)
+            if cursor is not None:
+                c_sql, c_params = _cursor_condition(sort, direction, cursor, prefix="kp.")
+                where_parts.append(c_sql)
+                sql_params.extend(c_params)
+            where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+            order_sql = "kp.updated_at ASC, kp.id ASC" if before else SORTS[sort]
+            rows = conn.execute(
+                f"""
+                SELECT kp.id, kp.updated_at
+                FROM knowledge_point kp
+                {sync_join}
+                {where_sql}
+                ORDER BY {order_sql}
+                {limit_sql}
+                """,
+                [*sql_params, *limit_params],
+            ).fetchall()
+        else:
+            cursor_where = ""
+            cursor_params: list = []
+            if cursor is not None:
+                c_sql, cursor_params = _cursor_condition(sort, direction, cursor)
+                cursor_where = f"WHERE {c_sql}"
+            order_sql = BASE_REVERSE_SORTS[sort] if before else BASE_SORTS[sort]
+            rows = conn.execute(
+                f"""
+                SELECT id, updated_at, mention_count, last_mention_at
+                FROM (
+                    SELECT kp.id, kp.updated_at,
+                           (SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id) AS mention_count,
+                           (SELECT MAX(me.created_at) FROM mention me WHERE me.kp_id = kp.id)
+                               AS last_mention_at
+                    FROM knowledge_point kp
+                    {sync_join}
+                    {clause}
+                ) base
+                {cursor_where}
+                ORDER BY {order_sql}
+                {limit_sql}
+                """,
+                [*params, *cursor_params, *limit_params],
+            ).fetchall()
+
+    has_more = False
+    if limit is not None and len(rows) > limit:
+        has_more = True
+        rows = rows[:limit]
+    if before:
+        rows = list(reversed(rows))
+    return {
+        "ids": [int(row["id"]) for row in rows],
+        "head_cursor": _encode_cursor(sort, rows[0]) if rows else None,
+        "tail_cursor": _encode_cursor(sort, rows[-1]) if rows else None,
+        "has_more": has_more,
+    }
 
 
 def _fetch_detail(conn: sqlite3.Connection, card_id: int) -> dict:

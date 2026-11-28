@@ -45,7 +45,6 @@ let mergeBusy = false;
 let deleteUnclaimedNotes = false;
 let lastCheckedIndex = null;
 let renderedItems = [];
-let queueSeq = 0;
 
 const FILTER_KEY = "cardmine.cards.filters";
 const SELECTION_KEY = "cardmine.cards.selection";
@@ -550,21 +549,6 @@ function saveCardQueue(payload) {
   }
 }
 
-async function syncFullCardQueue(filterQuery, seq) {
-  try {
-    const data = await window.cm.fetchJSON(`/api/cards/ids?${filterQuery}`);
-    if (seq !== queueSeq) return;
-    saveCardQueue({
-      ids: data.ids || [],
-      query: filterQuery,
-      pageSize: state.pageSize,
-      full: true,
-    });
-  } catch {
-    /* 保留当前页队列兜底 */
-  }
-}
-
 async function loadCards() {
   persistState();
   const filterParams = buildFilterParams();
@@ -572,7 +556,6 @@ async function loadCards() {
   const params = new URLSearchParams(filterParams);
   params.set("page", String(state.page));
   params.set("page_size", String(state.pageSize));
-  const seq = ++queueSeq;
 
   listBox.replaceChildren();
   const loading = document.createElement("p");
@@ -593,16 +576,18 @@ async function loadCards() {
     renderedItems = [];
     lastCheckedIndex = null;
     const pageIds = data.items.map((item) => item.id);
-    const isFull = data.total <= pageIds.length;
+    const baseOffset = (state.page - 1) * state.pageSize;
     saveCardQueue({
       ids: pageIds,
       query: filterQuery,
       pageSize: state.pageSize,
-      full: isFull,
+      baseOffset,
+      total: data.total,
+      headCursor: data.head_cursor || null,
+      tailCursor: data.tail_cursor || null,
+      hasPrev: state.page > 1 && pageIds.length > 0,
+      hasNext: baseOffset + pageIds.length < data.total,
     });
-    if (!isFull) {
-      syncFullCardQueue(filterQuery, seq);
-    }
     if (data.items.length === 0) {
       const empty = document.createElement("p");
       empty.className = "empty-state";

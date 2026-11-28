@@ -236,3 +236,106 @@ class DashboardStatsTest(unittest.TestCase):
 
         all_ids = cards_api.list_card_ids(status=["draft"], sort="updated_desc")["ids"]
         self.assertEqual(all_ids, expected)
+
+    def test_cursor_slice_stays_stable_when_saving_status_under_updated_desc(self):
+        ids = []
+        with closing(db.connect()) as conn, conn:
+            for idx in range(5):
+                ts = f"2026-01-01T00:00:0{idx}+00:00"
+                ids.append(
+                    conn.execute(
+                        """
+                        INSERT INTO knowledge_point
+                          (front_md, back_md, front_norm, module_id, group_id, status,
+                           origin, created_at, updated_at)
+                        VALUES(?, ?, ?, ?, ?, 'draft', 'crawl', ?, ?)
+                        """,
+                        (f"Q{idx}", f"A{idx}", normalize_front(f"Q{idx}"), self.group_id, self.group_id, ts, ts),
+                    ).lastrowid
+                )
+        # Expected order: [ids[4], ids[3], ids[2], ids[1], ids[0]]
+        page1 = cards_api.list_cards(status=["draft"], sort="updated_desc", page=1, page_size=2)
+        self.assertEqual([item["id"] for item in page1["items"]], [ids[4], ids[3]])
+        tail_cursor = page1["tail_cursor"]
+
+        # Mutate both viewed cards (including tail card ids[3]) to 'ready' with newer updated_at.
+        with closing(db.connect()) as conn, conn:
+            conn.execute(
+                "UPDATE knowledge_point SET status = 'ready', updated_at = '2026-02-01T00:00:00+00:00' "
+                "WHERE id IN (?, ?)",
+                (ids[4], ids[3]),
+            )
+
+        slice2 = cards_api.list_card_ids(
+            status=["draft"], sort="updated_desc", after=tail_cursor, limit=2
+        )
+        self.assertEqual(slice2["ids"], [ids[2], ids[1]])
+        self.assertTrue(slice2["has_more"])
+
+        slice3 = cards_api.list_card_ids(
+            status=["draft"], sort="updated_desc", after=slice2["tail_cursor"], limit=2
+        )
+        self.assertEqual(slice3["ids"], [ids[0]])
+        self.assertFalse(slice3["has_more"])
+
+        back = cards_api.list_card_ids(
+            status=["draft"], sort="updated_desc", before=slice3["head_cursor"], limit=2
+        )
+        self.assertEqual(back["ids"], [ids[2], ids[1]])
+        self.assertFalse(back["has_more"])
+
+    def test_cursor_slice_supports_mentions_and_recent_null_boundary(self):
+        with closing(db.connect()) as conn, conn:
+            feed_id = conn.execute(
+                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
+                "VALUES('manual://g', 'F', 0, 60, ?)",
+                (self.group_id,),
+            ).lastrowid
+            post_id = conn.execute(
+                "INSERT INTO post(guid, feed_id, title, fetched_at) VALUES('p1', ?, 'P', '2026-01-01T00:00:00+00:00')",
+                (feed_id,),
+            ).lastrowid
+            k_ids = []
+            for idx in range(4):
+                ts = f"2026-01-01T00:00:0{idx}+00:00"
+                k_ids.append(
+                    conn.execute(
+                        """
+                        INSERT INTO knowledge_point
+                          (front_md, back_md, front_norm, module_id, group_id, status,
+                           origin, created_at, updated_at)
+                        VALUES(?, '', ?, ?, ?, 'draft', 'crawl', ?, ?)
+                        """,
+                        (f"M{idx}", normalize_front(f"M{idx}"), self.group_id, self.group_id, ts, ts),
+                    ).lastrowid
+                )
+            # M2 has 2 mentions (latest 01-05), M1 has 1 mention (01-04), M3 and M0 have 0 mentions
+            mentions = [
+                (k_ids[2], 1, "m1", "2026-01-02T00:00:00+00:00"),
+                (k_ids[2], 2, "m2", "2026-01-05T00:00:00+00:00"),
+                (k_ids[1], 3, "m3", "2026-01-04T00:00:00+00:00"),
+            ]
+            for kp_id, seq, raw, created_at in mentions:
+                conn.execute(
+                    "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
+                    "VALUES(?, ?, ?, 'tech', ?, 'attached', ?)",
+                    (post_id, seq, raw, kp_id, created_at),
+                )
+
+        # mentions_desc / recent_desc full order: [M2, M1, M3, M0]
+        for sort in ("mentions_desc", "recent_desc"):
+            first = cards_api.list_card_ids(sort=sort, limit=2)
+            self.assertEqual(first["ids"], [k_ids[2], k_ids[1]])
+            self.assertTrue(first["has_more"])
+
+            second = cards_api.list_card_ids(sort=sort, after=first["tail_cursor"], limit=2)
+            self.assertEqual(second["ids"], [k_ids[3], k_ids[0]])
+            self.assertFalse(second["has_more"])
+
+            prev = cards_api.list_card_ids(sort=sort, before=second["head_cursor"], limit=2)
+            self.assertEqual(prev["ids"], [k_ids[2], k_ids[1]])
+            self.assertFalse(prev["has_more"])
+
+            step_back = cards_api.list_card_ids(sort=sort, before=second["tail_cursor"], limit=2)
+            self.assertEqual(step_back["ids"], [k_ids[1], k_ids[3]])
+            self.assertTrue(step_back["has_more"])
