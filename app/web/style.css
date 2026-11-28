@@ -81,7 +81,7 @@ button {
     color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
 }
 
-button:hover:not(:disabled) {
+button:where(:hover:not(:disabled)) {
   background: var(--btn-primary-hover);
 }
 
@@ -478,6 +478,11 @@ a.sidebar-footnote:hover {
   background: var(--surface);
   color: var(--text);
   box-shadow: var(--shadow-xs);
+}
+
+.mobile-menu-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
 .mobile-title {
@@ -1350,12 +1355,20 @@ a.stat-card:hover {
   box-shadow: none;
 }
 
+.tree-item > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tree-item:hover {
   background: var(--surface-hover);
   color: var(--text);
 }
 
-.tree-item.active {
+.tree-item.active,
+.tree-item.active:hover {
   background: var(--brand-soft);
   color: var(--brand-strong);
   font-weight: 600;
