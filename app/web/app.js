@@ -191,8 +191,11 @@ function renderAnkiStatus(data) {
   const connected = Boolean(data.connected);
   ankiBox.classList.toggle("ok", connected);
   ankiBox.classList.toggle("error", !connected);
+  const fields = (data.fields || []).length
+    ? ` · ${data.fields.join("/")}`
+    : "";
   document.getElementById("anki-state").textContent = connected
-    ? `已连接 · v${data.version} · ${(data.fields || []).join("/")}`
+    ? `已连接 · v${data.version}${fields}`
     : "未连接";
 
   const cards = data.cards || {};
@@ -227,9 +230,11 @@ function renderAnkiStatus(data) {
   }
 }
 
-async function loadAnkiStatus() {
+async function loadAnkiStatus(probe = "light") {
   try {
-    renderAnkiStatus(await fetchJSON("/api/anki/status"));
+    renderAnkiStatus(
+      await fetchJSON(`/api/anki/status?probe=${encodeURIComponent(probe)}`),
+    );
   } catch (error) {
     ankiBox.classList.remove("ok");
     ankiBox.classList.add("error");
@@ -1250,7 +1255,9 @@ async function startJob(action, render = renderReport, targetId = null) {
   }
 }
 
-document.getElementById("anki-check").addEventListener("click", loadAnkiStatus);
+document
+  .getElementById("anki-check")
+  .addEventListener("click", () => loadAnkiStatus("full"));
 document
   .getElementById("anki-takeover")
   .addEventListener("click", () => startJob("takeover"));
@@ -1302,13 +1309,6 @@ form.addEventListener("submit", async (event) => {
 
 loadHealth();
 loadSettings().catch(() => showToast("读取设置失败", true));
-loadAnkiStatus();
+loadAnkiStatus("light");
 loadTargets();
 loadConflicts();
-setInterval(loadHealth, 30000);
-setInterval(() => {
-  if (!busy) {
-    loadAnkiStatus();
-    loadConflicts();
-  }
-}, 30000);

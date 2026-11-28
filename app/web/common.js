@@ -82,6 +82,44 @@ window.cm = (() => {
     return FLAGS[Number(flag)] || { label: `旗帜 ${flag}`, className: "" };
   }
 
+  function ankiProbeMeta(anki) {
+    const state = anki && anki.state;
+    const total = Number((anki && anki.total) || 0);
+    const count = Number((anki && anki.connected_count) || 0);
+    if (state === "unconfigured" || total === 0) {
+      return {
+        tone: "idle",
+        title: "未配置",
+        detail: "暂无启用的同步目标",
+        note: "未配置启用的同步目标",
+      };
+    }
+    if (state === "connected") {
+      const ratio = total > 1 ? ` (${count}/${total})` : "";
+      const ver = anki.version ? `v${anki.version}` : "在线";
+      return {
+        tone: "ok",
+        title: `已连接${ratio}`,
+        detail: `已连接${ratio} · ${ver}`,
+        note: total > 1 ? `${ver} · 共 ${total} 个目标` : `${ver} · ${anki.model || ""}`,
+      };
+    }
+    if (state === "partial") {
+      return {
+        tone: "warning",
+        title: `部分异常 (${count}/${total})`,
+        detail: `部分连接 (${count}/${total})`,
+        note: anki.error || "部分同步目标不可用",
+      };
+    }
+    return {
+      tone: "error",
+      title: "未连接",
+      detail: total > 1 ? `未连接 (0/${total})` : "未连接",
+      note: anki.error || "无法连接 Anki 容器",
+    };
+  }
+
   function initShell() {
     const toggle = document.getElementById("sidebar-toggle");
     const close = document.getElementById("sidebar-close");
@@ -164,5 +202,6 @@ window.cm = (() => {
     statusMeta,
     originMeta,
     flagMeta,
+    ankiProbeMeta,
   };
 })();

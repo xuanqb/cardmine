@@ -139,6 +139,10 @@ class AnkiClient:
             raise AnkiError(f"模型 {model_name} 字段应为 Front/Back，实际为 {fields}")
         return {"version": version, "model": model_name, "fields": fields}
 
+    def ping(self, timeout: float = 1.5) -> int:
+        """单次轻量探活：仅查询 version，不做重试退避。"""
+        return self._call_once("version", timeout=timeout)
+
     def validate(self, model_name: str = "Basic", timeout: int = 60) -> dict:
         version = self.call("version", timeout=timeout)
         models = self.call("modelNames", timeout=timeout)

@@ -1,4 +1,4 @@
-const { fetchJSON, formatTime, flattenModules } = window.cm;
+const { fetchJSON, formatTime, flattenModules, ankiProbeMeta } = window.cm;
 
 const toast = document.getElementById("toast");
 const moduleSelect = document.getElementById("module-select");
@@ -173,37 +173,52 @@ async function loadSyncLogs() {
   }
 }
 
-async function loadAnki() {
+async function loadSyncBrief() {
   try {
-    const data = await fetchJSON("/api/stats/dashboard");
-    const anki = data.anki;
-    const box = document.getElementById("anki-state");
-    const error = document.getElementById("anki-error");
-    box.classList.toggle("ok", anki.connected);
-    box.classList.toggle("error", !anki.connected);
-    document.getElementById("anki-text").textContent = anki.connected
-      ? `已连接 · v${anki.version}`
-      : "未连接";
-    document.getElementById("anki-url").textContent = anki.url;
+    const data = await fetchJSON("/api/stats/sync");
     document.getElementById("anki-pending").textContent = `${data.cards.pending_push} 张`;
     document.getElementById("anki-failed").textContent = `${data.sync.failed} 张`;
     document.getElementById("anki-last-push").textContent = formatTime(data.sync.last_push_at);
-    if (anki.connected) {
+  } catch (error) {
+    showToast("同步计数读取失败", true);
+  }
+}
+
+async function loadAnki() {
+  const box = document.getElementById("anki-state");
+  const error = document.getElementById("anki-error");
+  box.classList.remove("ok", "warning", "error");
+  document.getElementById("anki-text").textContent = "检测中…";
+  try {
+    const anki = await fetchJSON("/api/stats/anki");
+    const meta = ankiProbeMeta(anki);
+    box.classList.toggle("ok", meta.tone === "ok");
+    box.classList.toggle("warning", meta.tone === "warning");
+    box.classList.toggle("error", meta.tone === "error");
+    document.getElementById("anki-text").textContent = meta.detail;
+    document.getElementById("anki-url").textContent = anki.url || "—";
+    if (meta.tone === "ok" || meta.tone === "idle") {
       error.hidden = true;
       error.textContent = "";
     } else {
       error.hidden = false;
-      error.textContent = anki.error || "无法连接 Anki 容器";
+      error.textContent = anki.error || meta.note;
     }
-  } catch (error) {
-    showToast("Anki 状态读取失败", true);
+  } catch (err) {
+    box.classList.add("error");
+    document.getElementById("anki-text").textContent = "检测失败";
+    error.hidden = false;
+    error.textContent = err.message || "Anki 状态读取失败";
   }
 }
 
-loadModules();
-loadAnki();
-loadSyncLogs();
-setInterval(() => {
+function refreshSyncOverview() {
+  loadSyncBrief();
   loadAnki();
   loadSyncLogs();
-}, 30000);
+}
+
+document.getElementById("anki-refresh").addEventListener("click", refreshSyncOverview);
+
+loadModules();
+refreshSyncOverview();

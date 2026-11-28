@@ -7,8 +7,11 @@ import hashlib
 import html
 import json
 import mimetypes
+import os
 import re
+import threading
 from contextlib import closing
+from pathlib import Path
 from typing import Callable
 
 from .. import config, groups
@@ -2361,7 +2364,52 @@ def undo_conflict(conflict_id: int) -> dict:
         return _conflict_detail(conn, conflict_id)
 
 
+_pending_lock = threading.Lock()
+_pending_cache: dict[tuple[str, int | None], tuple[tuple, int]] = {}
+
+
+def _db_identity(conn) -> str:
+    row = conn.execute("PRAGMA database_list").fetchone()
+    if row is not None and row["file"]:
+        return str(row["file"])
+    return str(config.DB_PATH)
+
+
+def _file_stat(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _wal_stat(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size) if st.st_size > 0 else None
+    except OSError:
+        return None
+
+
+def _pending_fingerprint(db_path: str) -> tuple:
+    p = Path(db_path)
+    return (
+        _file_stat(p),
+        _wal_stat(Path(f"{db_path}-wal")),
+    )
+
+
 def pending_push_count(conn, target_id: int | None = None) -> int:
+    db_path = _db_identity(conn)
+    use_cache = bool(db_path) and not conn.in_transaction and conn.total_changes == 0
+    key = (db_path, target_id)
+    fingerprint = _pending_fingerprint(db_path) if use_cache else None
+    if use_cache:
+        with _pending_lock:
+            cached = _pending_cache.get(key)
+            if cached is not None and cached[0] == fingerprint:
+                return cached[1]
+
     clause = "AND gt.target_id = ?" if target_id is not None else ""
     params = (target_id,) if target_id is not None else ()
     rows = conn.execute(
@@ -2385,10 +2433,16 @@ def pending_push_count(conn, target_id: int | None = None) -> int:
         signature = _content_hash(row["front_md"], row["back_md"], deck, media)
         if signature != row["pushed_hash"]:
             pending += 1
+
+    if use_cache:
+        with _pending_lock:
+            if len(_pending_cache) > 64:
+                _pending_cache.clear()
+            _pending_cache[key] = (fingerprint, pending)
     return pending
 
 
-def summary() -> dict:
+def summary(target_items: list[dict] | None = None) -> dict:
     """本地同步概况：状态计数、待推送、每目标统计与最近失败。"""
     with closing(connect()) as conn:
         counts = {
@@ -2414,13 +2468,14 @@ def summary() -> dict:
         conflicts = conn.execute(
             "SELECT COUNT(*) AS value FROM sync_conflict WHERE status = 'pending'"
         ).fetchone()["value"]
-        target_rows = targets.list_targets(conn)
-        target_items = []
-        for row in target_rows:
-            stats = targets.target_stats(conn, int(row["id"]))
-            if row["enabled"]:
-                stats["pending"] = pending_push_count(conn, int(row["id"]))
-            target_items.append({**dict(row), **stats})
+        if target_items is None:
+            target_rows = targets.list_targets(conn)
+            target_items = []
+            for row in target_rows:
+                stats = targets.target_stats(conn, int(row["id"]))
+                if row["enabled"]:
+                    stats["pending"] = pending_push_count(conn, int(row["id"]))
+                target_items.append({**dict(row), **stats})
         pending = pending_push_count(conn)
 
     return {

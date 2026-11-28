@@ -1,13 +1,16 @@
-import time
-import re
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
+import os
+from pathlib import Path
+import re
+import threading
 
 from fastapi import APIRouter
 
 from .. import config
 from ..anki import AnkiClient, AnkiError, targets
-from ..anki.service import summary as anki_summary
+from ..anki.service import pending_push_count
 from ..collect import is_running
 from ..db import connect
 from ..export import local_media_refs
@@ -15,8 +18,15 @@ from .settings import load_settings
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
 
-_anki_cache: dict = {"at": 0.0, "value": None}
-_ANKI_TTL = 15
+_media_lock = threading.Lock()
+_media_cache: dict[str, tuple[tuple, dict]] = {}
+
+
+def _db_identity(conn) -> str:
+    row = conn.execute("PRAGMA database_list").fetchone()
+    if row is not None and row["file"]:
+        return str(row["file"])
+    return str(config.DB_PATH)
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -39,37 +49,86 @@ def _elapsed_ms(started: str | None, finished: str | None) -> int | None:
     return max(0, int((end - start).total_seconds() * 1000))
 
 
-def _anki_status(settings: dict) -> dict:
-    now = time.monotonic()
-    cached = _anki_cache["value"]
-    if cached is not None and now - _anki_cache["at"] < _ANKI_TTL:
-        return cached
-
-    with closing(connect()) as conn:
-        rows = targets.list_targets(conn, enabled_only=True)
-    status = {
-        "url": rows[0]["base_url"] if rows else None,
-        "model": settings["anki_model"],
+def _probe_target(row: dict, guard: bool) -> dict:
+    client = AnkiClient(row["base_url"], conflict_guard=guard)
+    item = {
+        "id": int(row["id"]),
+        "name": row["name"],
+        "base_url": row["base_url"],
         "connected": False,
         "version": None,
-        "error": "未配置启用的同步目标" if not rows else None,
+        "error": None,
     }
-    if rows:
-        client = AnkiClient(
-            rows[0]["base_url"],
-            conflict_guard=bool(settings.get("anki_conflict_guard", True)),
-        )
-        try:
-            info = client.validate(settings["anki_model"], timeout=2)
-            status.update(
-                connected=True, version=info["version"], model=info["model"]
-            )
-        except (AnkiError, OSError, ValueError) as exc:
-            status["error"] = str(exc)
+    try:
+        item["version"] = client.ping(timeout=1.5)
+        item["connected"] = True
+    except (AnkiError, OSError, ValueError) as exc:
+        item["error"] = str(exc)
+    return item
 
-    _anki_cache["at"] = now
-    _anki_cache["value"] = status
-    return status
+
+@router.get("/anki")
+def anki_probe() -> dict:
+    """轻量并发探测所有已启用的 Anki 同步目标，只校验连通性。"""
+    settings = load_settings()
+    guard = bool(settings.get("anki_conflict_guard", True))
+    with closing(connect()) as conn:
+        rows = targets.list_targets(conn, enabled_only=True)
+
+    if not rows:
+        return {
+            "state": "unconfigured",
+            "connected": False,
+            "connected_count": 0,
+            "total": 0,
+            "version": None,
+            "model": settings["anki_model"],
+            "url": None,
+            "error": "未配置启用的同步目标",
+            "targets": [],
+        }
+
+    if len(rows) == 1:
+        results = [_probe_target(rows[0], guard)]
+    else:
+        with ThreadPoolExecutor(max_workers=min(len(rows), 8)) as pool:
+            results = list(pool.map(lambda row: _probe_target(row, guard), rows))
+
+    total = len(results)
+    connected = [item for item in results if item["connected"]]
+    failed = [item for item in results if not item["connected"]]
+    connected_count = len(connected)
+
+    if connected_count == total:
+        state = "connected"
+    elif connected_count > 0:
+        state = "partial"
+    else:
+        state = "disconnected"
+
+    version = connected[0]["version"] if connected else None
+    url = rows[0]["base_url"] if total == 1 else f"共 {total} 个启用目标"
+    error = (
+        None
+        if not failed
+        else (
+            failed[0]["error"]
+            if total == 1
+            else "；".join(f"{item['name']}: {item['error']}" for item in failed)
+        )
+    )
+
+    return {
+        "state": state,
+        "connected": connected_count == total,
+        "connected_count": connected_count,
+        "total": total,
+        "version": version,
+        "model": settings["anki_model"],
+        "url": url,
+        "error": error,
+        "targets": results,
+    }
 
 
 def _fetch_status(conn) -> dict:
@@ -144,7 +203,56 @@ def _front_preview(text: str | None) -> str:
     return re.sub(r"\s+", " ", plain).strip()[:120]
 
 
+def _media_dir_mtime_ns() -> int:
+    try:
+        return config.MEDIA_DIR.stat().st_mtime_ns
+    except OSError:
+        return -1
+
+
+def _existing_media_files() -> set[str]:
+    try:
+        with os.scandir(config.MEDIA_DIR) as entries:
+            return {entry.name for entry in entries if entry.is_file()}
+    except OSError:
+        return set()
+
+
+def _file_stat(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _wal_stat(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size) if st.st_size > 0 else None
+    except OSError:
+        return None
+
+
+def _media_fingerprint(db_path: str) -> tuple:
+    return (
+        _file_stat(Path(db_path)),
+        _wal_stat(Path(f"{db_path}-wal")),
+        _media_dir_mtime_ns(),
+        str(config.MEDIA_DIR),
+    )
+
+
 def _media_status(conn) -> dict:
+    db_key = _db_identity(conn)
+    use_cache = bool(db_key) and not conn.in_transaction and conn.total_changes == 0
+    fingerprint = _media_fingerprint(db_key) if use_cache else None
+    if use_cache:
+        with _media_lock:
+            cached = _media_cache.get(db_key)
+            if cached is not None and cached[0] == fingerprint:
+                return cached[1]
+
     rows = conn.execute(
         "SELECT k.id, k.front_md, k.back_md, m.path AS module_path "
         "FROM knowledge_point k LEFT JOIN module m ON m.id = k.module_id "
@@ -162,9 +270,8 @@ def _media_status(conn) -> dict:
         refs |= names
         cards.append((row, front_refs, back_refs, names))
 
-    missing = sorted(
-        name for name in refs if not (config.MEDIA_DIR / name).is_file()
-    )
+    existing = _existing_media_files()
+    missing = sorted(refs - existing)
     missing_set = set(missing)
     details: dict[str, dict] = {
         name: {"name": name, "card_count": 0, "cards": []} for name in missing
@@ -192,7 +299,7 @@ def _media_status(conn) -> dict:
             )
 
     total = conn.execute("SELECT COUNT(*) AS value FROM media").fetchone()["value"]
-    return {
+    result = {
         "referenced": len(refs),
         "stored": total,
         "missing_count": len(missing),
@@ -200,9 +307,17 @@ def _media_status(conn) -> dict:
         "missing_items": [details[name] for name in missing],
         "sample": missing[:20],
     }
+    if use_cache:
+        with _media_lock:
+            if len(_media_cache) > 16:
+                _media_cache.clear()
+            _media_cache[db_key] = (fingerprint, result)
+    return result
 
 
-def _alerts(fetch: dict, cards: dict, review: dict, sync: dict, ai: dict, media: dict) -> list[dict]:
+def _alerts(
+    fetch: dict, cards: dict, review: dict, sync: dict, ai: dict, media: dict
+) -> list[dict]:
     alerts: list[dict] = []
 
     for feed in fetch["feeds"]:
@@ -274,10 +389,27 @@ def _alerts(fetch: dict, cards: dict, review: dict, sync: dict, ai: dict, media:
     return alerts
 
 
+@router.get("/sync")
+def sync_brief() -> dict:
+    """导出页使用的轻量本地同步计数摘要，不触发外部容器探测与媒体扫描。"""
+    with closing(connect()) as conn:
+        pending_push = pending_push_count(conn)
+        failed = conn.execute(
+            "SELECT COUNT(*) AS value FROM anki_sync WHERE last_error IS NOT NULL"
+        ).fetchone()["value"]
+        last_push_at = conn.execute(
+            "SELECT MAX(pushed_at) AS value FROM anki_sync"
+        ).fetchone()["value"]
+
+    return {
+        "cards": {"pending_push": pending_push},
+        "sync": {"failed": failed, "last_push_at": last_push_at},
+    }
+
+
 @router.get("/dashboard")
 def dashboard() -> dict:
-    settings = load_settings()
-
+    """纯本地仪表盘统计数据，不等待外部 Anki 网络探测。"""
     with closing(connect()) as conn:
         fetch = _fetch_status(conn)
         review = {
@@ -295,6 +427,33 @@ def dashboard() -> dict:
             ).fetchone()["value"],
             "recent": [dict(row) for row in ai_rows],
         }
+
+        counts = {
+            row["status"]: row["count"]
+            for row in conn.execute(
+                "SELECT status, COUNT(*) AS count FROM knowledge_point GROUP BY status"
+            )
+        }
+        matched = conn.execute(
+            "SELECT COUNT(DISTINCT kp_id) AS value FROM anki_sync "
+            "WHERE anki_note_id IS NOT NULL AND detached = 0"
+        ).fetchone()["value"]
+        last_push_at = conn.execute(
+            "SELECT MAX(pushed_at) AS value FROM anki_sync"
+        ).fetchone()["value"]
+        pending_push = pending_push_count(conn)
+
+        cards = {
+            "draft": counts.get("draft", 0),
+            "ready": counts.get("ready", 0),
+            "archived": counts.get("archived", 0),
+            "total": sum(
+                counts.get(key, 0) for key in ("draft", "ready", "archived")
+            ),
+            "pending_push": pending_push,
+            "matched": matched,
+        }
+
         sync = {
             "failed": conn.execute(
                 "SELECT COUNT(*) AS value FROM anki_sync WHERE last_error IS NOT NULL"
@@ -312,31 +471,16 @@ def dashboard() -> dict:
                     """
                 )
             ],
+            "pending_push": pending_push,
+            "last_push_at": last_push_at,
         }
         media = _media_status(conn)
-
-    summary = anki_summary()
-    cards = {
-        "draft": summary["cards"]["draft"],
-        "ready": summary["cards"]["ready"],
-        "archived": summary["cards"]["archived"],
-        "total": sum(
-            summary["cards"][key] for key in ("draft", "ready", "archived")
-        ),
-        "pending_push": summary["cards"]["pending_push"],
-        "matched": summary["cards"]["matched"],
-    }
-    sync["pending_push"] = cards["pending_push"]
-    sync["last_push_at"] = summary["last_push_at"]
-
-    anki = _anki_status(settings)
 
     return {
         "fetch": fetch,
         "cards": cards,
         "review": review,
         "sync": sync,
-        "anki": anki,
         "ai": ai,
         "media": media,
         "alerts": _alerts(fetch, cards, review, sync, ai, media),

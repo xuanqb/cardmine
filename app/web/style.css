@@ -430,6 +430,15 @@ a.sidebar-footnote:hover {
   color: var(--danger);
 }
 
+.status.warning .status-dot {
+  background: var(--warning);
+  box-shadow: 0 0 0 3px var(--warning-soft);
+}
+
+.status.warning {
+  color: var(--warning);
+}
+
 .sidebar-backdrop {
   position: fixed;
   inset: 0;
@@ -727,6 +736,14 @@ a.sidebar-footnote:hover {
 
 .sync-state.error .status-dot {
   background: var(--danger);
+}
+
+.sync-state.warning {
+  color: var(--warning);
+}
+
+.sync-state.warning .status-dot {
+  background: var(--warning);
 }
 
 .sync-actions {

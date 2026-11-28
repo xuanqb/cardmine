@@ -212,7 +212,7 @@ def _target_payload(conn, row) -> dict:
 
 
 @router.get("/status")
-def get_status() -> dict:
+def get_status(probe: str = "light") -> dict:
     settings = load_settings()
     with closing(connect()) as conn:
         rows = targets.list_targets(conn)
@@ -230,16 +230,20 @@ def get_status() -> dict:
         "error": None,
         "targets": target_items,
     }
-    if primary is not None:
+    if primary is not None and probe != "none":
         client = AnkiClient(
             primary["base_url"],
             conflict_guard=bool(settings.get("anki_conflict_guard", True)),
         )
         try:
-            info = client.validate(settings["anki_model"], timeout=8)
-            status.update(
-                connected=True, version=info["version"], fields=info["fields"]
-            )
+            if probe == "full":
+                info = client.validate(settings["anki_model"], timeout=4)
+                status.update(
+                    connected=True, version=info["version"], fields=info["fields"]
+                )
+            else:
+                version = client.ping(timeout=1.5)
+                status.update(connected=True, version=version)
         except AnkiError as exc:
             status["error"] = str(exc)
 
@@ -252,7 +256,7 @@ def get_status() -> dict:
 
     return {
         **status,
-        **summary(),
+        **summary(target_items=target_items),
         "targets": target_items,
         "backups": _backups(),
         "running_job": running,

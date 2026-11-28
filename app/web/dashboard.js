@@ -1,4 +1,4 @@
-const { fetchJSON, formatTime } = window.cm;
+const { fetchJSON, formatTime, ankiProbeMeta } = window.cm;
 
 const toast = document.getElementById("toast");
 const alertList = document.getElementById("alert-list");
@@ -233,18 +233,33 @@ function renderLogs(data) {
   }
 }
 
+function renderAnki(anki) {
+  const meta = ankiProbeMeta(anki);
+  document.getElementById("stat-anki").textContent = meta.title;
+  document.getElementById("stat-anki-note").textContent = meta.note;
+  document.getElementById("anki-url").textContent = anki.url || "—";
+
+  const ankiBox = document.getElementById("anki-state");
+  const ankiError = document.getElementById("anki-error");
+  ankiBox.classList.toggle("ok", meta.tone === "ok");
+  ankiBox.classList.toggle("warning", meta.tone === "warning");
+  ankiBox.classList.toggle("error", meta.tone === "error");
+  document.getElementById("anki-text").textContent = meta.detail;
+  if (meta.tone === "ok" || meta.tone === "idle") {
+    ankiError.hidden = true;
+    ankiError.textContent = "";
+  } else {
+    ankiError.hidden = false;
+    ankiError.textContent = anki.error || meta.note;
+  }
+}
+
 function renderStats(data) {
   document.getElementById("stat-draft").textContent = data.cards.draft;
   document.getElementById("stat-dup").textContent = data.review.pending_candidates;
   document.getElementById("stat-sync-failed").textContent = data.sync.failed;
   document.getElementById("stat-ai-failed").textContent = data.ai.failed_posts;
   document.getElementById("stat-media-missing").textContent = data.media.missing_count;
-
-  const anki = data.anki;
-  document.getElementById("stat-anki").textContent = anki.connected ? "已连接" : "未连接";
-  document.getElementById("stat-anki-note").textContent = anki.connected
-    ? `v${anki.version} · ${anki.model}`
-    : anki.error || "无法连接";
 
   document.getElementById("cards-total").textContent = `${data.cards.total} 张`;
   document.getElementById("cards-ready").textContent = `${data.cards.ready} 张`;
@@ -253,22 +268,6 @@ function renderStats(data) {
 
   document.getElementById("anki-pending").textContent = `${data.cards.pending_push} 张`;
   document.getElementById("anki-last-push").textContent = formatTime(data.sync.last_push_at);
-  document.getElementById("anki-url").textContent = anki.url;
-
-  const ankiBox = document.getElementById("anki-state");
-  const ankiError = document.getElementById("anki-error");
-  ankiBox.classList.toggle("ok", anki.connected);
-  ankiBox.classList.toggle("error", !anki.connected);
-  document.getElementById("anki-text").textContent = anki.connected
-    ? `已连接 · v${anki.version}`
-    : "未连接";
-  if (anki.connected) {
-    ankiError.hidden = true;
-    ankiError.textContent = "";
-  } else {
-    ankiError.hidden = false;
-    ankiError.textContent = anki.error || "无法连接 Anki 容器";
-  }
 
   if (data.ai.failed_posts) {
     document.getElementById("stat-ai-failed").title = (data.ai.recent || [])
@@ -296,6 +295,25 @@ async function load() {
   } catch (error) {
     renderAlerts([{ level: "danger", text: `仪表盘数据加载失败：${error.message}` }]);
     showToast("仪表盘数据加载失败", true);
+  }
+}
+
+async function loadAnki() {
+  const ankiBox = document.getElementById("anki-state");
+  ankiBox.classList.remove("ok", "warning", "error");
+  document.getElementById("anki-text").textContent = "检测中…";
+  document.getElementById("stat-anki-note").textContent = "检测中…";
+  try {
+    const anki = await fetchJSON("/api/stats/anki");
+    renderAnki(anki);
+  } catch (error) {
+    ankiBox.classList.add("error");
+    document.getElementById("stat-anki").textContent = "检测失败";
+    document.getElementById("stat-anki-note").textContent = error.message || "无法连接";
+    document.getElementById("anki-text").textContent = "检测失败";
+    const ankiError = document.getElementById("anki-error");
+    ankiError.hidden = false;
+    ankiError.textContent = error.message || "Anki 状态读取失败";
   }
 }
 
@@ -359,11 +377,12 @@ fetchButton.addEventListener("click", async () => {
   }
 });
 
-document.getElementById("refresh").addEventListener("click", load);
+function refreshAll() {
+  loadHealth();
+  load();
+  loadAnki();
+}
 
-loadHealth();
-load();
-setInterval(loadHealth, 30000);
-setInterval(() => {
-  if (!busy) load();
-}, 30000);
+document.getElementById("refresh").addEventListener("click", refreshAll);
+
+refreshAll();
