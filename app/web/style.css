@@ -1798,6 +1798,24 @@ body.editor-page .app-main {
   border-left: 2px solid var(--danger);
 }
 
+.variant-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.variant-count {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .variant-text {
   margin: 0;
   color: var(--text);
@@ -1809,6 +1827,39 @@ body.editor-page .app-main {
   margin: 3px 0 0;
   color: var(--text-muted);
   font-size: 11px;
+}
+
+.alias-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.alias-summary::-webkit-details-marker {
+  display: none;
+}
+
+.alias-summary > span:first-child::before {
+  content: "▸";
+  display: inline-block;
+  margin-right: 5px;
+  transition: transform 0.15s ease;
+}
+
+.alias-details[open] .alias-summary > span:first-child::before {
+  transform: rotate(90deg);
+}
+
+.alias-details[open] .alias-summary {
+  margin-bottom: 8px;
 }
 
 .source-list a {

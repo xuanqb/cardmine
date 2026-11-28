@@ -588,6 +588,32 @@ function renderAnkiLinks() {
   }
 }
 
+function groupVariants(variants) {
+  const groups = [];
+  const byText = new Map();
+  for (const variant of variants) {
+    const raw = (variant.raw_text || "").trim();
+    const key = raw.toLowerCase();
+    let group = byText.get(key);
+    if (!group) {
+      group = {
+        raw_text: raw || variant.raw_text || "",
+        count: 0,
+        sections: [],
+        posts: [],
+      };
+      byText.set(key, group);
+      groups.push(group);
+    }
+    group.count += 1;
+    const section = variant.section || "未分章节";
+    if (!group.sections.includes(section)) group.sections.push(section);
+    const post = variant.post_title || "未知来源";
+    if (!group.posts.includes(post)) group.posts.push(post);
+  }
+  return groups;
+}
+
 function renderVariants() {
   const list = document.getElementById("variant-list");
   list.replaceChildren();
@@ -598,18 +624,31 @@ function renderVariants() {
     list.appendChild(empty);
     return;
   }
-  for (const variant of card.variants) {
+  for (const group of groupVariants(card.variants)) {
     const item = document.createElement("li");
+    const head = document.createElement("div");
+    head.className = "variant-head";
     const text = document.createElement("p");
     text.className = "variant-text";
-    text.textContent = variant.raw_text;
+    text.textContent = group.raw_text;
+    head.append(text);
+    if (group.count > 1) {
+      const count = document.createElement("span");
+      count.className = "variant-count";
+      count.textContent = `×${group.count}`;
+      head.append(count);
+    }
+
     const meta = document.createElement("p");
     meta.className = "variant-meta";
-    meta.textContent = [
-      variant.section || "未分章节",
-      variant.post_title || "未知来源",
-    ].join(" · ");
-    item.append(text, meta);
+    const postsPreview =
+      group.posts.length > 2
+        ? `${group.posts.slice(0, 2).join("、")} 等 ${group.posts.length} 篇`
+        : group.posts.join("、");
+    meta.textContent = [group.sections.slice(0, 2).join(" / "), postsPreview].join(
+      " · ",
+    );
+    item.append(head, meta);
     list.appendChild(item);
   }
 }
@@ -640,6 +679,8 @@ function renderSources() {
 function renderAliases() {
   const items = card.aliases || [];
   aliasSection.hidden = items.length === 0;
+  const countEl = document.getElementById("alias-count");
+  if (countEl) countEl.textContent = String(items.length);
   aliasList.replaceChildren();
   for (const alias of items) {
     const item = document.createElement("li");

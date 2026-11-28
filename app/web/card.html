@@ -126,9 +126,14 @@
           </section>
 
           <section class="info-section" id="alias-section" hidden>
-            <h3>已合并的来源问题</h3>
-            <p class="muted alias-hint">这些正面来自被合并的卡片，仍会参与后续去重。</p>
-            <ul class="alias-list" id="alias-list"></ul>
+            <details class="alias-details">
+              <summary class="alias-summary">
+                <span>去重别名（合并来源）</span>
+                <span class="tree-count" id="alias-count">0</span>
+              </summary>
+              <p class="muted alias-hint">这些正面来自被合并的卡片，仅用于后续去重匹配。</p>
+              <ul class="alias-list" id="alias-list"></ul>
+            </details>
           </section>
 
           <section class="info-section" id="conflict-section" hidden>
