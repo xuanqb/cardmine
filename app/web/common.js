@@ -121,9 +121,36 @@ window.cm = (() => {
   }
 
   function initShell() {
+    const SIDEBAR_KEY = "cardmine.sidebar.collapsed";
     const toggle = document.getElementById("sidebar-toggle");
     const close = document.getElementById("sidebar-close");
     const backdrop = document.getElementById("sidebar-backdrop");
+    const collapse = document.getElementById("sidebar-collapse");
+
+    const syncCollapseButton = () => {
+      if (!collapse) return;
+      const collapsed =
+        document.documentElement.classList.contains("sidebar-collapsed");
+      const label = collapsed ? "展开侧边栏" : "收起侧边栏";
+      collapse.setAttribute("aria-label", label);
+      collapse.setAttribute("title", label);
+      collapse.setAttribute("aria-expanded", String(!collapsed));
+    };
+
+    if (collapse) {
+      syncCollapseButton();
+      collapse.addEventListener("click", () => {
+        const collapsed =
+          document.documentElement.classList.toggle("sidebar-collapsed");
+        try {
+          localStorage.setItem(SIDEBAR_KEY, collapsed ? "1" : "0");
+        } catch {
+          // 存储不可用时忽略
+        }
+        syncCollapseButton();
+        window.dispatchEvent(new Event("resize"));
+      });
+    }
 
     const openSidebar = () => {
       document.body.classList.add("sidebar-open");

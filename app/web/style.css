@@ -320,19 +320,96 @@ input[type="radio"] {
   text-overflow: ellipsis;
 }
 
-.sidebar-close {
-  display: none;
+.sidebar-close,
+.sidebar-collapse {
   padding: 5px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--text-muted);
   box-shadow: none;
+  flex: none;
 }
 
-.sidebar-close:hover {
+.sidebar-close {
+  display: none;
+}
+
+.sidebar-collapse svg {
+  transition: transform 0.15s ease;
+}
+
+.sidebar-close:hover,
+.sidebar-collapse:hover {
   background: var(--surface-hover);
   color: var(--text);
+}
+
+@media (min-width: 961px) {
+  html.sidebar-collapsed {
+    --sidebar-width: 58px;
+  }
+
+  html.sidebar-collapsed .sidebar {
+    padding: 14px 8px;
+    align-items: center;
+    overflow: visible;
+  }
+
+  html.sidebar-collapsed .sidebar-brand {
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+    padding: 2px 0 12px;
+    width: 100%;
+  }
+
+  html.sidebar-collapsed .brand-link {
+    justify-content: center;
+    flex: none;
+  }
+
+  html.sidebar-collapsed .sidebar-collapse svg {
+    transform: rotate(180deg);
+  }
+
+  html.sidebar-collapsed .brand-text,
+  html.sidebar-collapsed .nav-group-label,
+  html.sidebar-collapsed .nav-label,
+  html.sidebar-collapsed .sidebar-footer {
+    display: none;
+  }
+
+  html.sidebar-collapsed .sidebar-nav,
+  html.sidebar-collapsed .nav-group {
+    width: 100%;
+    align-items: center;
+  }
+
+  html.sidebar-collapsed .nav-item {
+    justify-content: center;
+    width: 38px;
+    height: 38px;
+    padding: 0;
+  }
+
+  html.sidebar-collapsed .nav-item[data-label]:hover::after {
+    content: attr(data-label);
+    position: absolute;
+    left: calc(100% + 10px);
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 90;
+    padding: 4px 10px;
+    border-radius: 6px;
+    background: #18181b;
+    color: #fafafa;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    box-shadow: var(--shadow-md);
+    pointer-events: none;
+  }
 }
 
 .sidebar-nav {
@@ -1614,7 +1691,6 @@ a.stat-card:hover {
 /* ---------- 卡片编辑工作台 ---------- */
 
 body.editor-page {
-  --sidebar-width: 58px;
   height: 100vh;
   overflow: hidden;
 }
@@ -1628,66 +1704,6 @@ body.editor-page .app-main {
   height: 100vh;
   overflow: hidden;
   transition: padding-right 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@media (min-width: 961px) {
-  body.editor-page .sidebar {
-    padding: 14px 8px;
-    align-items: center;
-    overflow: visible;
-  }
-
-  body.editor-page .sidebar-brand {
-    justify-content: center;
-    padding: 2px 0 12px;
-    width: 100%;
-  }
-
-  body.editor-page .brand-link {
-    justify-content: center;
-  }
-
-  body.editor-page .brand-text,
-  body.editor-page .nav-group-label,
-  body.editor-page .nav-label,
-  body.editor-page .sidebar-footer {
-    display: none;
-  }
-
-  body.editor-page .sidebar-nav {
-    width: 100%;
-    align-items: center;
-  }
-
-  body.editor-page .nav-group {
-    width: 100%;
-    align-items: center;
-  }
-
-  body.editor-page .nav-item {
-    justify-content: center;
-    width: 38px;
-    height: 38px;
-    padding: 0;
-  }
-
-  body.editor-page .nav-item[data-label]:hover::after {
-    content: attr(data-label);
-    position: absolute;
-    left: calc(100% + 10px);
-    top: 50%;
-    transform: translateY(-50%);
-    z-index: 90;
-    padding: 4px 10px;
-    border-radius: 6px;
-    background: #18181b;
-    color: #fafafa;
-    font-size: 12px;
-    font-weight: 500;
-    white-space: nowrap;
-    box-shadow: var(--shadow-md);
-    pointer-events: none;
-  }
 }
 
 .editor-layout {
@@ -1960,8 +1976,14 @@ body.drawer-instant .app-main {
   }
 }
 
-@media (min-width: 1200px) and (max-width: 1520px) {
-  body.drawer-open .editor-split {
+@media (min-width: 1200px) and (max-width: 1620px) {
+  html:not(.sidebar-collapsed) body.drawer-open .editor-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (min-width: 1200px) and (max-width: 1480px) {
+  html.sidebar-collapsed body.drawer-open .editor-split {
     grid-template-columns: 1fr;
   }
 }
@@ -3847,6 +3869,10 @@ a.mention-title:hover {
 
   .sidebar-close {
     display: inline-flex;
+  }
+
+  .sidebar-collapse {
+    display: none;
   }
 
   .app-main {

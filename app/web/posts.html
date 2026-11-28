@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>cardmine · 面经</title>
   <link rel="stylesheet" href="/static/style.css">
+  <script>if (localStorage.getItem("cardmine.sidebar.collapsed") === "1") document.documentElement.classList.add("sidebar-collapsed");</script>
 </head>
 <body>
   <div class="app-shell">
@@ -19,6 +20,9 @@
             <p>面经闪卡工作台</p>
           </div>
         </a>
+        <button type="button" class="sidebar-collapse" id="sidebar-collapse" aria-label="收起侧边栏" title="收起侧边栏">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>
+        </button>
         <button type="button" class="sidebar-close" id="sidebar-close" aria-label="关闭导航">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
