@@ -153,7 +153,7 @@ def list_candidates(
             LEFT JOIN mention me ON me.id = c.mention_id
             LEFT JOIN post p ON p.id = me.post_id
             WHERE {where}
-            ORDER BY c.created_at DESC, c.id DESC
+            ORDER BY c.score DESC, c.created_at DESC, c.id DESC
             LIMIT ? OFFSET ?
             """,
             (*params, page_size, (page - 1) * page_size),

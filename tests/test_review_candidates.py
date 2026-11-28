@@ -97,6 +97,36 @@ class SamePostFlagTest(unittest.TestCase):
         self.assertEqual(flags[(same["左侧"], same["右侧"])], 1)
         self.assertEqual(flags[(same["左侧"], other["右外"])], 0)
 
+    def test_orders_candidates_by_score_desc_then_recent(self):
+        with closing(db.connect()) as conn, conn:
+            kps = self._seed(conn, "面经A", ["问题1", "问题2", "问题3", "问题4"])
+            conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, created_at) "
+                "VALUES(?, ?, 0.72, ?)",
+                (kps["问题1"], kps["问题2"], "2026-11-26T00:00:03+00:00"),
+            )
+            conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, created_at) "
+                "VALUES(?, ?, 0.91, ?)",
+                (kps["问题1"], kps["问题3"], "2026-11-26T00:00:01+00:00"),
+            )
+            conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, created_at) "
+                "VALUES(?, ?, 0.91, ?)",
+                (kps["问题2"], kps["问题4"], "2026-11-26T00:00:02+00:00"),
+            )
+
+        data = review.list_candidates("pending", 1, 10)
+        ordered = [(item["score"], item["created_at"]) for item in data["items"]]
+        self.assertEqual(
+            ordered,
+            [
+                (0.91, "2026-11-26T00:00:02+00:00"),
+                (0.91, "2026-11-26T00:00:01+00:00"),
+                (0.72, "2026-11-26T00:00:03+00:00"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
