@@ -120,14 +120,19 @@
             <p class="front-view" id="front-view"></p>
           </section>
 
-          <section class="info-section">
-            <h3>问法变体</h3>
-            <ul class="variant-list" id="variant-list"></ul>
+          <section class="info-section" id="variant-section" hidden>
+            <details class="info-details">
+              <summary class="info-summary">
+                <span>问法变体</span>
+                <span class="tree-count" id="variant-count">0</span>
+              </summary>
+              <ul class="variant-list" id="variant-list"></ul>
+            </details>
           </section>
 
           <section class="info-section" id="alias-section" hidden>
-            <details class="alias-details">
-              <summary class="alias-summary">
+            <details class="info-details">
+              <summary class="info-summary">
                 <span>去重别名（合并来源）</span>
                 <span class="tree-count" id="alias-count">0</span>
               </summary>
@@ -145,9 +150,14 @@
             <ul class="conflict-card-list" id="conflict-card-list"></ul>
           </section>
 
-          <section class="info-section">
-            <h3>来源面经</h3>
-            <ul class="source-list" id="source-list"></ul>
+          <section class="info-section" id="source-section" hidden>
+            <details class="info-details">
+              <summary class="info-summary">
+                <span>来源面经</span>
+                <span class="tree-count" id="source-count">0</span>
+              </summary>
+              <ul class="source-list" id="source-list"></ul>
+            </details>
           </section>
         </aside>
 

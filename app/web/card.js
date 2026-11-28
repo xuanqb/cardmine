@@ -620,16 +620,14 @@ function groupVariants(variants) {
 }
 
 function renderVariants() {
+  const section = document.getElementById("variant-section");
+  const countEl = document.getElementById("variant-count");
   const list = document.getElementById("variant-list");
+  const groups = groupVariants(card.variants || []);
+  if (section) section.hidden = groups.length === 0;
+  if (countEl) countEl.textContent = String(groups.length);
   list.replaceChildren();
-  if (!card.variants.length) {
-    const empty = document.createElement("li");
-    empty.className = "muted";
-    empty.textContent = "暂无问法变体";
-    list.appendChild(empty);
-    return;
-  }
-  for (const group of groupVariants(card.variants)) {
+  for (const group of groups) {
     const item = document.createElement("li");
     const head = document.createElement("div");
     head.className = "variant-head";
@@ -659,16 +657,14 @@ function renderVariants() {
 }
 
 function renderSources() {
+  const section = document.getElementById("source-section");
+  const countEl = document.getElementById("source-count");
   const list = document.getElementById("source-list");
+  const sources = card.sources || [];
+  if (section) section.hidden = sources.length === 0;
+  if (countEl) countEl.textContent = String(sources.length);
   list.replaceChildren();
-  if (!card.sources.length) {
-    const empty = document.createElement("li");
-    empty.className = "muted";
-    empty.textContent = "暂无来源";
-    list.appendChild(empty);
-    return;
-  }
-  for (const source of card.sources) {
+  for (const source of sources) {
     const item = document.createElement("li");
     const link = document.createElement("a");
     link.href = source.id ? `/posts/${source.id}` : source.url || "#";

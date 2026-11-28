@@ -1878,7 +1878,7 @@ body.editor-page .app-main {
   font-size: 11px;
 }
 
-.alias-summary {
+.info-summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1892,22 +1892,22 @@ body.editor-page .app-main {
   user-select: none;
 }
 
-.alias-summary::-webkit-details-marker {
+.info-summary::-webkit-details-marker {
   display: none;
 }
 
-.alias-summary > span:first-child::before {
+.info-summary > span:first-child::before {
   content: "▸";
   display: inline-block;
   margin-right: 5px;
   transition: transform 0.15s ease;
 }
 
-.alias-details[open] .alias-summary > span:first-child::before {
+.info-details[open] .info-summary > span:first-child::before {
   transform: rotate(90deg);
 }
 
-.alias-details[open] .alias-summary {
+.info-details[open] .info-summary {
   margin-bottom: 8px;
 }
 
