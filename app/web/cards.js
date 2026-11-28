@@ -43,6 +43,8 @@ let mergeDetails = [];
 let mergeSurvivorId = null;
 let mergeBusy = false;
 let deleteUnclaimedNotes = false;
+let lastCheckedIndex = null;
+let renderedItems = [];
 
 const FILTER_KEY = "cardmine.cards.filters";
 const SELECTION_KEY = "cardmine.cards.selection";
@@ -269,26 +271,46 @@ function buildTree(nodes, depth = 0) {
   return fragment;
 }
 
-function renderCardRow(item) {
+function setCardSelected(id, checked, rowEl, checkbox) {
+  if (checked) {
+    selectedIds.add(id);
+  } else {
+    selectedIds.delete(id);
+  }
+  checkbox.checked = checked;
+  rowEl.classList.toggle("selected", checked);
+}
+
+function renderCardRow(item, index) {
   const wrapper = document.createElement("div");
   wrapper.className = "card-item";
+
+  const selectWrap = document.createElement("label");
+  selectWrap.className = "card-select-wrap";
+  selectWrap.setAttribute("aria-label", "选择该卡片");
 
   const checkbox = document.createElement("input");
   checkbox.type = "checkbox";
   checkbox.className = "card-select";
   checkbox.checked = selectedIds.has(item.id);
-  checkbox.setAttribute("aria-label", "选择该卡片");
-  checkbox.addEventListener("change", () => {
-    if (checkbox.checked) {
-      selectedIds.add(item.id);
+  checkbox.addEventListener("click", (event) => {
+    const checked = checkbox.checked;
+    if (event.shiftKey && lastCheckedIndex !== null) {
+      const start = Math.min(lastCheckedIndex, index);
+      const end = Math.max(lastCheckedIndex, index);
+      for (let i = start; i <= end; i += 1) {
+        const entry = renderedItems[i];
+        if (entry) setCardSelected(entry.id, checked, entry.wrapper, entry.checkbox);
+      }
     } else {
-      selectedIds.delete(item.id);
+      setCardSelected(item.id, checked, wrapper, checkbox);
     }
-    wrapper.classList.toggle("selected", checkbox.checked);
+    lastCheckedIndex = index;
     persistSelection();
     updateSelectionUI();
   });
   wrapper.classList.toggle("selected", checkbox.checked);
+  selectWrap.append(checkbox);
 
   const row = document.createElement("a");
   row.className = "card-row";
@@ -345,7 +367,8 @@ function renderCardRow(item) {
   right.appendChild(badge);
 
   row.append(main, right);
-  wrapper.append(checkbox, row);
+  wrapper.append(selectWrap, row);
+  renderedItems.push({ id: item.id, wrapper, checkbox });
   return wrapper;
 }
 
@@ -540,15 +563,25 @@ async function loadCards() {
       return loadCards();
     }
     listBox.replaceChildren();
+    renderedItems = [];
+    lastCheckedIndex = null;
+    try {
+      sessionStorage.setItem(
+        "cardmine.cards.queue",
+        JSON.stringify(data.items.map((item) => item.id)),
+      );
+    } catch {
+      /* 隐私模式下忽略 */
+    }
     if (data.items.length === 0) {
       const empty = document.createElement("p");
       empty.className = "empty-state";
       empty.textContent = "没有符合条件的卡片";
       listBox.appendChild(empty);
     } else {
-      for (const item of data.items) {
-        listBox.appendChild(renderCardRow(item));
-      }
+      data.items.forEach((item, index) => {
+        listBox.appendChild(renderCardRow(item, index));
+      });
     }
     renderPager();
   } catch (error) {
@@ -840,6 +873,7 @@ readyButton.addEventListener("click", markSelectedReady);
 selectAllButton.addEventListener("click", selectAllFiltered);
 clearSelectionButton.addEventListener("click", () => {
   selectedIds.clear();
+  lastCheckedIndex = null;
   persistSelection();
   updateSelectionUI();
   document.querySelectorAll(".card-select").forEach((box) => {

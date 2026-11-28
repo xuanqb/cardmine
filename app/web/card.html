@@ -140,7 +140,7 @@
             <h3>同步冲突</h3>
             <p class="muted alias-hint">
               以下整卡在系统与目标都被修改，未自动覆盖。请前往
-              <a href="/settings">设置页</a> 选择保留哪一侧。
+              <a href="/settings#conflicts">设置页</a> 选择保留哪一侧。
             </p>
             <ul class="conflict-card-list" id="conflict-card-list"></ul>
           </section>
@@ -158,10 +158,13 @@
               <input type="text" id="front-input" autocomplete="off">
             </label>
             <div class="editor-actions">
+              <span class="dirty-pill" id="dirty-indicator" hidden>未保存</span>
               <a href="/cards" class="button-link">返回列表</a>
+              <a class="button-link" id="prev-card" hidden>← 上一张</a>
+              <a class="button-link" id="next-card" hidden>下一张 →</a>
               <button type="button" class="ghost" id="ai-open">AI 对话</button>
-              <button type="button" class="ghost" id="save-ready-button">保存并整理</button>
-              <button type="button" id="save-button">保存</button>
+              <button type="button" class="ghost" id="save-ready-button" title="保存并标记为已整理（⌘/Ctrl + Shift + S）">保存并整理</button>
+              <button type="button" id="save-button" title="保存当前修改（⌘/Ctrl + S）">保存</button>
             </div>
           </div>
 

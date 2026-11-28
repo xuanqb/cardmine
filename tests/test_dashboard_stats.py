@@ -109,6 +109,28 @@ class DashboardStatsTest(unittest.TestCase):
         self.assertEqual(brief["cards"]["pending_push"], 1)
         self.assertEqual(brief["sync"]["failed"], 0)
 
+    def test_dashboard_alerts_include_action_links(self):
+        empty = stats.dashboard()
+        self.assertTrue(any(a.get("href") == "/import" for a in empty["alerts"]))
+
+        kp1 = self._add_card("问题A", "回答A")
+        kp2 = self._add_card("问题B", "回答B")
+        with closing(db.connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, status, created_at) "
+                "VALUES(?, ?, 0.9, 'pending', '2026-01-01T00:00:00+00:00')",
+                (kp1, kp2),
+            )
+            conn.execute(
+                "INSERT INTO sync_conflict(kp_id, target_id, kind, system_front, system_back, status, created_at) "
+                "VALUES(?, 1, 'edit', '问题A', '回答A', 'pending', '2026-01-01T00:00:00+00:00')",
+                (kp1,),
+            )
+        data = stats.dashboard()
+        hrefs = {a.get("href") for a in data["alerts"]}
+        self.assertIn("/review", hrefs)
+        self.assertIn("/settings#conflicts", hrefs)
+
     def test_anki_probe_three_states(self):
         with closing(db.connect()) as conn, conn:
             targets.update_target(conn, 1, enabled=0)

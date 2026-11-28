@@ -133,6 +133,17 @@ function renderAlerts(alerts) {
         "点击卡片可查看引用位置；补齐媒体文件或重新导入包含该媒体的 apkg 后刷新。";
       details.append(summary, hint, list);
       li.append(details);
+    } else if (alert.href) {
+      const link = document.createElement("a");
+      link.className = "alert-link";
+      link.href = alert.href;
+      const text = document.createElement("span");
+      text.textContent = alert.text;
+      const go = document.createElement("span");
+      go.className = "alert-go";
+      go.textContent = "前往处理 →";
+      link.append(text, go);
+      li.append(link);
     } else {
       li.textContent = alert.text;
     }

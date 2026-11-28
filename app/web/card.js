@@ -12,6 +12,9 @@ const backTextarea = document.getElementById("back-input");
 const preview = document.getElementById("preview");
 const saveButton = document.getElementById("save-button");
 const saveReadyButton = document.getElementById("save-ready-button");
+const dirtyIndicator = document.getElementById("dirty-indicator");
+const prevCardLink = document.getElementById("prev-card");
+const nextCardLink = document.getElementById("next-card");
 const toast = document.getElementById("toast");
 
 const aiMeta = document.getElementById("ai-meta");
@@ -43,6 +46,8 @@ let aiStreamController = null;
 let aiMessagesPinned = true;
 let suppressPreviewUntil = 0;
 let suppressEditorUntil = 0;
+let cleanSnapshot = null;
+let baseTitle = "";
 
 const editorSplit = document.querySelector(".editor-split");
 
@@ -171,7 +176,7 @@ function pickMedia(name, source, target) {
       );
       renderMarkdown(source, target);
     } catch (error) {
-      window.cm.toast(error.message || "上传失败", "error");
+      showToast(error.message || "上传失败", true);
     }
   });
   input.click();
@@ -788,6 +793,62 @@ function renderModuleOptions(tree) {
   if (card.module_id) moduleSelect.value = String(card.module_id);
 }
 
+function currentSnapshot() {
+  return JSON.stringify([
+    frontInput.value,
+    getBack(),
+    statusSelect.value,
+    moduleSelect.value,
+  ]);
+}
+
+function isDirty() {
+  return cleanSnapshot !== null && currentSnapshot() !== cleanSnapshot;
+}
+
+function updateDirty() {
+  const dirty = isDirty();
+  if (dirtyIndicator) dirtyIndicator.hidden = !dirty;
+  if (baseTitle) {
+    document.title = dirty ? `* ${baseTitle}` : baseTitle;
+  }
+}
+
+function markClean() {
+  cleanSnapshot = currentSnapshot();
+  updateDirty();
+}
+
+function renderCardQueueNav() {
+  let ids = [];
+  try {
+    const raw = JSON.parse(
+      sessionStorage.getItem("cardmine.cards.queue") || "[]",
+    );
+    if (Array.isArray(raw)) ids = raw.map(Number).filter(Number.isInteger);
+  } catch {
+    ids = [];
+  }
+  const index = ids.indexOf(cardId);
+  if (index === -1) {
+    prevCardLink.hidden = true;
+    nextCardLink.hidden = true;
+    return;
+  }
+  if (index > 0) {
+    prevCardLink.href = `/cards/${ids[index - 1]}`;
+    prevCardLink.hidden = false;
+  } else {
+    prevCardLink.hidden = true;
+  }
+  if (index < ids.length - 1) {
+    nextCardLink.href = `/cards/${ids[index + 1]}`;
+    nextCardLink.hidden = false;
+  } else {
+    nextCardLink.hidden = true;
+  }
+}
+
 function applySaved(updated) {
   card = updated;
   renderInfo();
@@ -797,6 +858,8 @@ function applySaved(updated) {
   renderSources();
   renderAI();
   if (card.module_id) moduleSelect.value = String(card.module_id);
+  baseTitle = `cardmine · ${card.front_md.slice(0, 20)}`;
+  markClean();
 }
 
 async function save(statusOverride) {
@@ -1060,7 +1123,8 @@ async function init() {
     card = detail;
 
     frontInput.value = card.front_md;
-    document.title = `cardmine · ${card.front_md.slice(0, 20)}`;
+    baseTitle = `cardmine · ${card.front_md.slice(0, 20)}`;
+    document.title = baseTitle;
 
     if (window.CodeMirror) {
       editor = window.CodeMirror.fromTextArea(backTextarea, {
@@ -1071,11 +1135,17 @@ async function init() {
         extraKeys: { Enter: "newlineAndIndentContinueMarkdownList" },
       });
       editor.setValue(card.back_md);
-      editor.on("change", schedulePreview);
+      editor.on("change", () => {
+        schedulePreview();
+        updateDirty();
+      });
       bindScrollSync();
     } else {
       backTextarea.value = card.back_md;
-      backTextarea.addEventListener("input", schedulePreview);
+      backTextarea.addEventListener("input", () => {
+        schedulePreview();
+        updateDirty();
+      });
     }
 
     renderInfo();
@@ -1084,17 +1154,38 @@ async function init() {
     renderConflicts();
     renderSources();
     renderModuleOptions(modules);
+    renderCardQueueNav();
     renderPreview();
     renderAI();
+    markClean();
     await loadThreads();
 
     saveButton.addEventListener("click", () => save());
     saveReadyButton.addEventListener("click", () => save("ready"));
+    statusSelect.addEventListener("change", updateDirty);
+    moduleSelect.addEventListener("change", updateDirty);
+    window.addEventListener("beforeunload", (event) => {
+      if (!isDirty()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    });
     aiOpen.addEventListener("click", openAIDrawer);
     aiDrawerClose.addEventListener("click", closeAIDrawer);
     aiDrawerBackdrop.addEventListener("click", closeAIDrawer);
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !aiDrawer.hidden) closeAIDrawer();
+      if (event.key === "Escape" && !aiDrawer.hidden) {
+        closeAIDrawer();
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === "s"
+      ) {
+        event.preventDefault();
+        if (saveButton.disabled) return;
+        save(event.shiftKey ? "ready" : undefined);
+      }
     });
     aiGenerate.addEventListener("click", generateAnswer);
     aiThreadNew.addEventListener("click", newThread);
@@ -1130,6 +1221,7 @@ async function init() {
     });
     frontInput.addEventListener("input", () => {
       document.getElementById("front-view").textContent = frontInput.value;
+      updateDirty();
     });
   } catch (error) {
     showToast(error.message || "卡片加载失败", true);

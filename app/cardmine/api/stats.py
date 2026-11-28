@@ -326,6 +326,7 @@ def _alerts(
                 {
                     "level": "warning",
                     "text": f"{feed['name'] or feed['url']} 已超过两个抓取周期未成功抓取",
+                    "href": "/posts",
                 }
             )
 
@@ -335,6 +336,7 @@ def _alerts(
                 {
                     "level": "danger",
                     "text": f"抓取失败（{log['feed_name']}，{log['started_at']}）：{log['error']}",
+                    "href": "/posts",
                 }
             )
             break
@@ -348,6 +350,7 @@ def _alerts(
                         f"抓取窗口疑似整体滚动，可能漏抓：{log['feed_name']} "
                         f"在 {log['started_at']} 抓到的 {log['items']} 条全部为新条目"
                     ),
+                    "href": "/posts",
                 }
             )
             break
@@ -357,22 +360,32 @@ def _alerts(
             {
                 "level": "info",
                 "text": f"有 {review['pending_candidates']} 条待确认重复，请前往审核页处理",
+                "href": "/review",
             }
         )
     if sync["failed"]:
         alerts.append(
-            {"level": "warning", "text": f"{sync['failed']} 张卡片上次推送失败"}
+            {
+                "level": "warning",
+                "text": f"{sync['failed']} 张卡片上次推送失败",
+                "href": "/settings#sync",
+            }
         )
     if sync.get("conflicts"):
         alerts.append(
             {
                 "level": "warning",
                 "text": f"有 {sync['conflicts']} 条 Anki 同步冲突待处理",
+                "href": "/settings#conflicts",
             }
         )
     if ai["failed_posts"]:
         alerts.append(
-            {"level": "warning", "text": f"{ai['failed_posts']} 篇面经 AI 切题失败"}
+            {
+                "level": "warning",
+                "text": f"{ai['failed_posts']} 篇面经 AI 切题失败",
+                "href": "/posts",
+            }
         )
     if media["missing_count"]:
         alerts.append(
@@ -384,7 +397,11 @@ def _alerts(
         )
     if not cards["draft"] and not cards["ready"] and not cards["archived"]:
         alerts.append(
-            {"level": "info", "text": "卡片库为空，可先导入 apkg 或前往面经页抓取"}
+            {
+                "level": "info",
+                "text": "卡片库为空，可先导入 apkg 或前往面经页抓取",
+                "href": "/import",
+            }
         )
     return alerts
 
