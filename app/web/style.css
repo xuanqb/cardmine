@@ -35,12 +35,37 @@
   --shadow: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
   --shadow-md: 0 6px 20px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
   --shadow-lg: 0 16px 44px rgba(15, 23, 42, 0.16);
+  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
 }
 
 html {
@@ -1253,7 +1278,7 @@ a.stat-card:hover {
 
 .cards-layout {
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr);
+  grid-template-columns: 268px minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -1262,8 +1287,10 @@ a.stat-card:hover {
   position: sticky;
   top: 24px;
   max-height: calc(100vh - 48px);
-  overflow: auto;
-  padding: 14px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 14px 8px 14px 12px;
 }
 
 .tree-panel h2 {
@@ -1285,12 +1312,14 @@ a.stat-card:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .tree-row {
   display: flex;
   align-items: center;
   gap: 2px;
+  min-width: 0;
 }
 
 .tree-toggle {
@@ -1375,6 +1404,7 @@ a.stat-card:hover {
 }
 
 .tree-count {
+  flex: none;
   padding: 0 6px;
   border-radius: 999px;
   background: var(--surface-muted);
@@ -3957,6 +3987,8 @@ a.mention-title:hover {
     --shadow: 0 1px 0 rgba(255, 255, 255, 0.03);
     --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
     --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.6);
+    --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+    --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
   }
 
   select {
