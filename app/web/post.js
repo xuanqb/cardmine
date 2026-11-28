@@ -13,6 +13,8 @@ const TOPIC_LABELS = {
 
 let toastTimer = null;
 let markdown = null;
+const mentionMap = new Map();
+let activeMentionId = null;
 
 function showToast(message, isError = false) {
   toast.textContent = message;
@@ -24,10 +26,173 @@ function showToast(message, isError = false) {
   }, 2600);
 }
 
+function normText(text) {
+  return (text || "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
+}
+
+function bigrams(str) {
+  if (!str) return new Set();
+  if (str.length < 2) return new Set([str]);
+  const out = new Set();
+  for (let i = 0; i < str.length - 1; i += 1) {
+    out.add(str.slice(i, i + 2));
+  }
+  return out;
+}
+
+function containmentScore(needle, hay) {
+  if (!needle || !hay) return 0;
+  if (hay.includes(needle)) return 1;
+  if (needle.length >= 14 && hay.includes(needle.slice(0, 14))) return 0.92;
+  const nb = bigrams(needle);
+  const hb = bigrams(hay);
+  if (!nb.size || !hb.size) return 0;
+  let hits = 0;
+  for (const bg of nb) {
+    if (hb.has(bg)) hits += 1;
+  }
+  return hits / nb.size;
+}
+
+function segmentCleanBody(root) {
+  const blocks = Array.from(
+    root.querySelectorAll("p, h1, h2, h3, h4, h5, h6, blockquote, li"),
+  ).filter(
+    (el) => !el.querySelector("p, h1, h2, h3, h4, h5, h6, blockquote, li, pre"),
+  );
+
+  const segments = [];
+  for (const block of blocks) {
+    if (block.querySelector("br")) {
+      const nodes = Array.from(block.childNodes);
+      const rebuilt = document.createDocumentFragment();
+      let bucket = [];
+      const flush = () => {
+        if (!bucket.length) return;
+        const text = bucket.map((n) => n.textContent || "").join("");
+        if (normText(text)) {
+          const span = document.createElement("span");
+          span.className = "clean-segment";
+          for (const node of bucket) span.append(node);
+          rebuilt.append(span);
+          segments.push({ el: span, norm: normText(text) });
+        } else {
+          for (const node of bucket) rebuilt.append(node);
+        }
+        bucket = [];
+      };
+      for (const node of nodes) {
+        if (node.nodeName === "BR") {
+          flush();
+          rebuilt.append(node);
+        } else {
+          bucket.push(node);
+        }
+      }
+      flush();
+      block.replaceChildren(rebuilt);
+    } else {
+      const norm = normText(block.textContent);
+      if (norm) {
+        block.classList.add("clean-segment");
+        segments.push({ el: block, norm });
+      }
+    }
+  }
+  return segments;
+}
+
+function setHoverMention(id, on) {
+  const entry = mentionMap.get(String(id));
+  if (!entry) return;
+  entry.card.classList.toggle("is-hover", on);
+  if (entry.seg) entry.seg.classList.toggle("is-hover", on);
+}
+
+function activateMention(id, target) {
+  const key = String(id);
+  if (activeMentionId && activeMentionId !== key) {
+    const prev = mentionMap.get(activeMentionId);
+    if (prev) {
+      prev.card.classList.remove("is-active");
+      if (prev.seg) prev.seg.classList.remove("is-active");
+    }
+  }
+  activeMentionId = key;
+  const entry = mentionMap.get(key);
+  if (!entry) return;
+  entry.card.classList.add("is-active");
+  if (entry.seg) entry.seg.classList.add("is-active");
+
+  if (target === "right" && entry.seg) {
+    entry.seg.scrollIntoView({ behavior: "smooth", block: "center" });
+  } else if (target === "left") {
+    entry.card.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+}
+
+function linkMentions(mentions, segments) {
+  const used = new Set();
+  let cursor = 0;
+
+  mentions.forEach((mention, idx) => {
+    const entry = mentionMap.get(String(mention.id));
+    if (!entry) return;
+
+    const rawNorm = normText(mention.raw_text);
+    const ctxNorm = normText(mention.context_md);
+    const ctxHead = ctxNorm.slice(0, 48);
+
+    let bestIdx = -1;
+    let bestScore = 0;
+
+    for (let i = 0; i < segments.length; i += 1) {
+      if (used.has(i)) continue;
+      const segNorm = segments[i].norm;
+      const rawScore = containmentScore(rawNorm, segNorm);
+      const ctxScore = ctxHead ? containmentScore(ctxHead, segNorm) * 0.94 : 0;
+      const reverseCtx =
+        ctxNorm && segNorm.length >= 10 && ctxNorm.includes(segNorm) ? 0.82 : 0;
+      let score = Math.max(rawScore, ctxScore, reverseCtx);
+      if (score >= 0.42 && i >= cursor) score += 0.03;
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx === -1 || bestScore < 0.42) return;
+    used.add(bestIdx);
+    cursor = bestIdx;
+
+    const segEl = segments[bestIdx].el;
+    const seq = mention.seq || idx + 1;
+    segEl.classList.add("clean-linked");
+    segEl.dataset.mentionId = String(mention.id);
+
+    const anchor = document.createElement("button");
+    anchor.type = "button";
+    anchor.className = "clean-seq";
+    anchor.textContent = `#${seq}`;
+    anchor.title = `定位到左侧第 ${seq} 题`;
+    segEl.prepend(anchor);
+
+    segEl.addEventListener("mouseenter", () => setHoverMention(mention.id, true));
+    segEl.addEventListener("mouseleave", () => setHoverMention(mention.id, false));
+    segEl.addEventListener("click", (event) => {
+      if (event.target.closest("a")) return;
+      activateMention(mention.id, "left");
+    });
+
+    entry.seg = segEl;
+    if (entry.locateBtn) entry.locateBtn.hidden = false;
+  });
+}
+
 function renderMarkdown(source) {
   if (!window.markdownit) {
     cleanBody.textContent = source;
-    return;
+    return [];
   }
   if (!markdown) {
     markdown = window.markdownit({
@@ -57,6 +222,7 @@ function renderMarkdown(source) {
       image.src = `/media/${encodeURIComponent(src)}`;
     }
   });
+  return segmentCleanBody(cleanBody);
 }
 
 function renderMeta(post) {
@@ -79,6 +245,7 @@ function topicLabel(mention) {
 }
 
 function renderMentions(mentions) {
+  mentionMap.clear();
   mentionList.replaceChildren();
   if (!mentions.length) {
     const empty = document.createElement("p");
@@ -88,12 +255,21 @@ function renderMentions(mentions) {
     return;
   }
 
-  for (const mention of mentions) {
+  mentions.forEach((mention, idx) => {
+    const seq = mention.seq || idx + 1;
     const card = document.createElement("article");
     card.className = "mention-card";
+    card.dataset.mentionId = String(mention.id);
 
     const head = document.createElement("div");
     head.className = "mention-head";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "mention-title-wrap";
+
+    const seqBadge = document.createElement("span");
+    seqBadge.className = "mention-seq";
+    seqBadge.textContent = `#${seq}`;
 
     const title = document.createElement(mention.kp_id ? "a" : "span");
     title.className = "mention-title";
@@ -101,6 +277,7 @@ function renderMentions(mentions) {
     if (mention.kp_id) {
       title.href = `/cards/${mention.kp_id}`;
     }
+    titleWrap.append(seqBadge, title);
 
     const badges = document.createElement("div");
     badges.className = "mention-badges";
@@ -121,7 +298,18 @@ function renderMentions(mentions) {
       badges.append(pending);
     }
 
-    head.append(title, badges);
+    const locateBtn = document.createElement("button");
+    locateBtn.type = "button";
+    locateBtn.className = "ghost mention-locate";
+    locateBtn.textContent = "定位原文";
+    locateBtn.hidden = true;
+    locateBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      activateMention(mention.id, "right");
+    });
+    badges.append(locateBtn);
+
+    head.append(titleWrap, badges);
     card.append(head);
 
     if (mention.context_md) {
@@ -130,8 +318,17 @@ function renderMentions(mentions) {
       context.textContent = mention.context_md;
       card.append(context);
     }
+
+    card.addEventListener("mouseenter", () => setHoverMention(mention.id, true));
+    card.addEventListener("mouseleave", () => setHoverMention(mention.id, false));
+    card.addEventListener("click", (event) => {
+      if (event.target.closest("a, button")) return;
+      activateMention(mention.id, "right");
+    });
+
+    mentionMap.set(String(mention.id), { card, seg: null, locateBtn });
     mentionList.append(card);
-  }
+  });
 }
 
 async function init() {
@@ -139,7 +336,8 @@ async function init() {
     const post = await fetchJSON(`/api/posts/${postId}`);
     renderMeta(post);
     renderMentions(post.mentions);
-    renderMarkdown(post.clean_md);
+    const segments = renderMarkdown(post.clean_md);
+    linkMentions(post.mentions || [], segments);
   } catch (error) {
     showToast(error.message || "面经加载失败", true);
   }
