@@ -606,6 +606,7 @@ function groupVariants(variants) {
         count: 0,
         sections: [],
         posts: [],
+        postKeys: new Set(),
       };
       byText.set(key, group);
       groups.push(group);
@@ -613,8 +614,15 @@ function groupVariants(variants) {
     group.count += 1;
     const section = variant.section || "未分章节";
     if (!group.sections.includes(section)) group.sections.push(section);
-    const post = variant.post_title || "未知来源";
-    if (!group.posts.includes(post)) group.posts.push(post);
+    const postKey = variant.post_id ? String(variant.post_id) : variant.post_title || "未知来源";
+    if (!group.postKeys.has(postKey)) {
+      group.postKeys.add(postKey);
+      group.posts.push({
+        id: variant.post_id,
+        title: variant.post_title || "未知来源",
+        mentionId: variant.id,
+      });
+    }
   }
   return groups;
 }
@@ -644,13 +652,22 @@ function renderVariants() {
 
     const meta = document.createElement("p");
     meta.className = "variant-meta";
-    const postsPreview =
-      group.posts.length > 2
-        ? `${group.posts.slice(0, 2).join("、")} 等 ${group.posts.length} 篇`
-        : group.posts.join("、");
-    meta.textContent = [group.sections.slice(0, 2).join(" / "), postsPreview].join(
-      " · ",
-    );
+    meta.append(`${group.sections.slice(0, 2).join(" / ")} · `);
+    const shownPosts = group.posts.slice(0, 2);
+    shownPosts.forEach((post, idx) => {
+      if (idx > 0) meta.append("、");
+      if (post.id) {
+        const link = document.createElement("a");
+        link.href = `/posts/${post.id}?mention=${post.mentionId}`;
+        link.textContent = post.title;
+        meta.append(link);
+      } else {
+        meta.append(post.title);
+      }
+    });
+    if (group.posts.length > 2) {
+      meta.append(` 等 ${group.posts.length} 篇`);
+    }
     item.append(head, meta);
     list.appendChild(item);
   }
@@ -663,11 +680,26 @@ function renderSources() {
   const sources = card.sources || [];
   if (section) section.hidden = sources.length === 0;
   if (countEl) countEl.textContent = String(sources.length);
+
+  const mentionByPost = new Map();
+  for (const variant of card.variants || []) {
+    if (variant.post_id && !mentionByPost.has(variant.post_id)) {
+      mentionByPost.set(variant.post_id, variant.id);
+    }
+  }
+
   list.replaceChildren();
   for (const source of sources) {
     const item = document.createElement("li");
     const link = document.createElement("a");
-    link.href = source.id ? `/posts/${source.id}` : source.url || "#";
+    if (source.id) {
+      const mentionId = mentionByPost.get(source.id);
+      link.href = mentionId
+        ? `/posts/${source.id}?mention=${mentionId}`
+        : `/posts/${source.id}?kp=${cardId}`;
+    } else {
+      link.href = source.url || "#";
+    }
     link.textContent = source.title || source.url || "未命名面经";
     const meta = document.createElement("span");
     meta.className = "variant-meta";
@@ -1175,8 +1207,54 @@ function appendAI() {
   showToast("已追加到末尾，记得保存");
 }
 
+const INFO_FOLD_KEY = "cardmine.card.info_fold.v1";
+
+function readInfoFoldState() {
+  try {
+    const raw = localStorage.getItem(INFO_FOLD_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function initInfoFoldState() {
+  const detailsList = Array.from(
+    document.querySelectorAll(".info-details[data-fold-key]"),
+  );
+  if (!detailsList.length) return;
+  const saved = readInfoFoldState();
+  for (const details of detailsList) {
+    const key = details.dataset.foldKey;
+    if (key && typeof saved[key] === "boolean") {
+      details.open = saved[key];
+    }
+  }
+  let ready = false;
+  window.setTimeout(() => {
+    ready = true;
+  }, 0);
+  for (const details of detailsList) {
+    details.addEventListener("toggle", () => {
+      if (!ready) return;
+      const key = details.dataset.foldKey;
+      if (!key) return;
+      const next = readInfoFoldState();
+      next[key] = details.open;
+      try {
+        localStorage.setItem(INFO_FOLD_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota or private-mode errors.
+      }
+    });
+  }
+}
+
 async function init() {
   try {
+    initInfoFoldState();
     const [detail, modules] = await Promise.all([
       window.cm.fetchJSON(`/api/cards/${cardId}`),
       window.cm.fetchJSON("/api/modules"),

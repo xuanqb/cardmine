@@ -1911,12 +1911,14 @@ body.editor-page .app-main {
   margin-bottom: 8px;
 }
 
-.source-list a {
+.source-list a,
+.variant-meta a {
   color: var(--brand-strong);
   text-decoration: none;
 }
 
-.source-list a:hover {
+.source-list a:hover,
+.variant-meta a:hover {
   text-decoration: underline;
 }
 

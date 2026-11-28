@@ -124,7 +124,20 @@ function activateMention(id, target) {
   entry.card.classList.add("is-active");
   if (entry.seg) entry.seg.classList.add("is-active");
 
-  if (target === "right" && entry.seg) {
+  if (target === "both") {
+    const twoCol = window.matchMedia("(min-width: 1021px)").matches;
+    if (twoCol) {
+      entry.card.scrollIntoView({ behavior: "smooth", block: "center" });
+      if (entry.seg) {
+        entry.seg.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    } else {
+      (entry.seg || entry.card).scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+  } else if (target === "right" && entry.seg) {
     entry.seg.scrollIntoView({ behavior: "smooth", block: "center" });
   } else if (target === "left") {
     entry.card.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -331,6 +344,22 @@ function renderMentions(mentions) {
   });
 }
 
+function locateFromQuery(mentions) {
+  const params = new URLSearchParams(window.location.search);
+  const mentionId = params.get("mention");
+  if (mentionId && mentionMap.has(mentionId)) {
+    requestAnimationFrame(() => activateMention(mentionId, "both"));
+    return;
+  }
+  const kpId = params.get("kp");
+  if (kpId) {
+    const matched = mentions.find((item) => String(item.kp_id) === kpId);
+    if (matched) {
+      requestAnimationFrame(() => activateMention(matched.id, "both"));
+    }
+  }
+}
+
 async function init() {
   try {
     const post = await fetchJSON(`/api/posts/${postId}`);
@@ -338,6 +367,7 @@ async function init() {
     renderMentions(post.mentions);
     const segments = renderMarkdown(post.clean_md);
     linkMentions(post.mentions || [], segments);
+    locateFromQuery(post.mentions || []);
   } catch (error) {
     showToast(error.message || "面经加载失败", true);
   }
