@@ -314,6 +314,14 @@ class SamePostFlagTest(unittest.TestCase):
             self.assertIn(left, {k1, k2, k3})
             self.assertIn(right, {k1, k2, k3})
 
+    def test_python_fallback_matches_numpy_scan(self):
+        saved_np = review.np
+        review.np = None
+        try:
+            self.test_vector_scan_matches_within_group_and_alias_without_cross_group_eviction()
+        finally:
+            review.np = saved_np
+
 
 if __name__ == "__main__":
     unittest.main()

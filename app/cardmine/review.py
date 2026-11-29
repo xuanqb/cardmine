@@ -13,6 +13,11 @@ from .ai import AIClient, AIError
 from .collect.merge import Merger, _verify_same
 from .db import connect, utc_now
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - 无 numpy 环境降级为纯 Python
+    np = None
+
 Progress = Callable[[str, int, int], None]
 
 ACTIONS = {"merge", "keep", "ignore"}
@@ -866,6 +871,179 @@ def _score_alias_pairs(
     return sorted(alias_best.values(), key=lambda item: item[0], reverse=True)
 
 
+def _scan_vectors_numpy(
+    conn,
+    merger: Merger,
+    rows: list[sqlite3.Row],
+    owner_of: Callable[[int | None], int | None],
+    excluded: set[tuple[int, int]],
+    threshold: float,
+    progress: Progress | None,
+) -> tuple[list[tuple[float, int, int]], list[tuple[float, int, int, str]], int, int, int]:
+    dim = merger.dim
+    blob_bytes = dim * 4
+    blobs = merger.store.load_blobs()
+
+    grouped_blobs: dict[int | None, tuple[list[int], list[bytes]]] = {}
+    total_rows = 0
+    for row in rows:
+        kp_id = row["id"]
+        blob = blobs.get(kp_id)
+        if blob is None or len(blob) != blob_bytes:
+            continue
+        ids_list, vec_list = grouped_blobs.setdefault(row["group_id"], ([], []))
+        ids_list.append(kp_id)
+        vec_list.append(blob)
+        total_rows += 1
+
+    grouped_mats: dict[int | None, tuple[list[int], Any]] = {}
+    scored: list[tuple[float, int, int]] = []
+    pairs = 0
+    done = 0
+    block_size = 512
+
+    for group_id, (ids_list, vec_list) in grouped_blobs.items():
+        mat = np.frombuffer(b"".join(vec_list), dtype=np.float32).reshape(
+            len(ids_list), dim
+        )
+        norms = np.linalg.norm(mat, axis=1, keepdims=True)
+        valid = norms[:, 0] > 0.0
+        if not np.all(valid):
+            ids_list = [kp_id for kp_id, ok in zip(ids_list, valid.tolist()) if ok]
+            mat = mat[valid]
+            norms = norms[valid]
+        if not ids_list:
+            continue
+        unit_mat = mat / norms
+        grouped_mats[group_id] = (ids_list, unit_mat)
+
+        count = len(ids_list)
+        pairs += count * (count - 1) // 2
+        for start in range(0, count, block_size):
+            end = min(start + block_size, count)
+            sims = unit_mat[start:end] @ unit_mat[start:].T
+            rows_hit, cols_hit = np.nonzero(sims >= threshold)
+            upper = cols_hit > rows_hit
+            if np.any(upper):
+                rows_hit = rows_hit[upper]
+                cols_hit = cols_hit[upper]
+                hit_scores = sims[rows_hit, cols_hit]
+                for r, c, s in zip(
+                    rows_hit.tolist(), cols_hit.tolist(), hit_scores.tolist()
+                ):
+                    key = _pair_key(ids_list[start + r], ids_list[start + c])
+                    if key not in excluded:
+                        scored.append((float(s), key[0], key[1]))
+            _notify(progress, "相似度检索", min(total_rows, done + end), total_rows)
+        done += count
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    _notify(progress, "相似度检索", total_rows, total_rows)
+
+    alias_rows = aliases.load_blobs(conn, dim)
+    total_aliases = len(alias_rows)
+    alias_by_group: dict[int | None, list[tuple[int, str, bytes]]] = {}
+    for row in alias_rows:
+        owner = owner_of(row["owner_kp_id"])
+        blob = row["embedding"]
+        if owner is None or not blob or len(blob) != blob_bytes:
+            continue
+        alias_by_group.setdefault(row["group_id"], []).append(
+            (owner, row["front_md"], bytes(blob))
+        )
+
+    alias_best: dict[tuple[int, int], tuple[float, int, int, str]] = {}
+    alias_done = 0
+    for group_id, entries in alias_by_group.items():
+        target = grouped_mats.get(group_id)
+        if target is None:
+            alias_done += len(entries)
+            continue
+        ids_list, unit_mat = target
+        owners = [entry[0] for entry in entries]
+        alias_fronts = [entry[1] for entry in entries]
+        alias_mat = np.frombuffer(
+            b"".join(entry[2] for entry in entries), dtype=np.float32
+        ).reshape(len(entries), dim)
+        norms = np.linalg.norm(alias_mat, axis=1, keepdims=True)
+        valid = norms[:, 0] > 0.0
+        if not np.all(valid):
+            keep = valid.tolist()
+            owners = [owner for owner, ok in zip(owners, keep) if ok]
+            alias_fronts = [front for front, ok in zip(alias_fronts, keep) if ok]
+            alias_mat = alias_mat[valid]
+            norms = norms[valid]
+        if not owners:
+            alias_done += len(entries)
+            continue
+        alias_unit = alias_mat / norms
+
+        for start in range(0, len(owners), block_size):
+            end = min(start + block_size, len(owners))
+            sims = alias_unit[start:end] @ unit_mat.T
+            rows_hit, cols_hit = np.nonzero(sims >= threshold)
+            if rows_hit.size:
+                hit_scores = sims[rows_hit, cols_hit]
+                for r, c, s in zip(
+                    rows_hit.tolist(), cols_hit.tolist(), hit_scores.tolist()
+                ):
+                    owner = owners[start + r]
+                    active_id = ids_list[c]
+                    if active_id == owner or _pair_key(owner, active_id) in excluded:
+                        continue
+                    key = (owner, active_id)
+                    score = float(s)
+                    current = alias_best.get(key)
+                    if current is None or score > current[0]:
+                        alias_best[key] = (
+                            score,
+                            owner,
+                            active_id,
+                            alias_fronts[start + r],
+                        )
+        alias_done += len(entries)
+        _notify(progress, "别名比对", alias_done, total_aliases)
+
+    _notify(progress, "别名比对", total_aliases, total_aliases)
+    alias_scored = sorted(
+        alias_best.values(), key=lambda item: item[0], reverse=True
+    )
+    return scored, alias_scored, pairs, total_rows, total_aliases
+
+
+def _scan_vectors_python(
+    conn,
+    merger: Merger,
+    rows: list[sqlite3.Row],
+    owner_of: Callable[[int | None], int | None],
+    excluded: set[tuple[int, int]],
+    threshold: float,
+    progress: Progress | None,
+) -> tuple[list[tuple[float, int, int]], list[tuple[float, int, int, str]], int, int, int]:
+    vectors = merger.store.load_all()
+    grouped_cards: dict[int | None, list[tuple[int, tuple[float, ...]]]] = {}
+    total_rows = 0
+    for row in rows:
+        kp_id = row["id"]
+        raw_vec = vectors.get(kp_id)
+        if raw_vec is None:
+            continue
+        unit = _normalize_vector(raw_vec)
+        if unit is None:
+            continue
+        grouped_cards.setdefault(row["group_id"], []).append((kp_id, unit))
+        total_rows += 1
+
+    alias_rows = aliases.load_all(conn, merger.dim)
+    scored, pairs = _score_group_pairs(
+        grouped_cards, excluded, threshold, total_rows, progress
+    )
+    alias_scored = _score_alias_pairs(
+        alias_rows, grouped_cards, owner_of, excluded, threshold, progress
+    )
+    return scored, alias_scored, pairs, total_rows, len(alias_rows)
+
+
 def scan(
     settings: dict, progress: Progress | None = None, mode: str = "verify"
 ) -> dict:
@@ -924,36 +1102,22 @@ def _scan(
         if merger.alias_error:
             errors.append(f"别名向量补全失败: {merger.alias_error}")
 
-        vectors = merger.store.load_all()
         rows = conn.execute(
             "SELECT id, front_md, group_id FROM knowledge_point ORDER BY id"
         ).fetchall()
         fronts = {row["id"]: row["front_md"] for row in rows}
-        grouped_cards: dict[int | None, list[tuple[int, tuple[float, ...]]]] = {}
-        total_rows = 0
-        for row in rows:
-            kp_id = row["id"]
-            raw_vec = vectors.get(kp_id)
-            if raw_vec is None:
-                continue
-            unit = _normalize_vector(raw_vec)
-            if unit is None:
-                continue
-            grouped_cards.setdefault(row["group_id"], []).append((kp_id, unit))
-            total_rows += 1
-
-        alias_rows = aliases.load_all(conn, merger.dim)
         excluded = _active_exclusion_pairs(conn)
         owner_of = _build_owner_resolver(conn, set(fronts))
 
-        scored, pairs = _score_group_pairs(
-            grouped_cards, excluded, threshold, total_rows, progress
-        )
+        if np is not None:
+            scored, alias_scored, pairs, total_rows, total_aliases = _scan_vectors_numpy(
+                conn, merger, rows, owner_of, excluded, threshold, progress
+            )
+        else:
+            scored, alias_scored, pairs, total_rows, total_aliases = _scan_vectors_python(
+                conn, merger, rows, owner_of, excluded, threshold, progress
+            )
         above = len(scored)
-
-        alias_scored = _score_alias_pairs(
-            alias_rows, grouped_cards, owner_of, excluded, threshold, progress
-        )
         alias_above = len(alias_scored)
 
         existing = {
@@ -1104,7 +1268,7 @@ def _scan(
         "above_threshold": above,
         "reviewed": reviewed,
         "candidates": inserted,
-        "aliases": len(alias_rows),
+        "aliases": total_aliases,
         "alias_above_threshold": alias_above,
         "alias_reviewed": alias_reviewed,
         "alias_candidates": alias_inserted,

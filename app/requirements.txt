@@ -4,3 +4,4 @@ sqlite-vec==0.1.9
 zstandard==0.24.0
 python-multipart==0.0.20
 httpx==0.28.1
+numpy>=2.0,<3

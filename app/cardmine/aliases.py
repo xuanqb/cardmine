@@ -163,6 +163,15 @@ def load_all(conn, dim: int) -> list[dict]:
     return items
 
 
+def load_blobs(conn, dim: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, owner_kp_id, front_md, group_id, embedding "
+        "FROM kp_alias WHERE embed_dim = ? AND embedding IS NOT NULL",
+        (dim,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
 def backfill_embeddings(conn, client, dim: int, batch: int = 64) -> int:
     conn.execute(
         "UPDATE kp_alias SET embedding = NULL, embed_dim = NULL "

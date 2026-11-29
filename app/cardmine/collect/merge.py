@@ -140,6 +140,15 @@ class VectorStore:
         )
         return {int(row["kp_id"]): _unblob(row["vector"], self.dim) for row in rows}
 
+    def load_blobs(self) -> dict[int, bytes]:
+        if self.kind == "vec":
+            rows = self.conn.execute("SELECT kp_id, embedding FROM vec_kp")
+            return {int(row["kp_id"]): bytes(row["embedding"]) for row in rows}
+        rows = self.conn.execute(
+            "SELECT kp_id, vector FROM kp_embedding WHERE dim = ?", (self.dim,)
+        )
+        return {int(row["kp_id"]): bytes(row["vector"]) for row in rows}
+
     def search(self, vector: list[float], k: int = 30) -> list[tuple[int, float]]:
         if self.kind == "vec":
             rows = self.conn.execute(
