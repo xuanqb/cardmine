@@ -2884,7 +2884,7 @@ button.mention-locate {
 }
 
 .compare-source {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.5;

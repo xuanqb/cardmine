@@ -112,9 +112,8 @@ function cardPane(item, side, chosen) {
   back.className = "compare-back";
   back.textContent = excerpt(isLeft ? item.left_back : item.right_back);
 
-  pane.append(head, module, front);
+  pane.append(head, module, front, back);
   if (sourceEl) pane.append(sourceEl);
-  pane.append(back);
   return pane;
 }
 
