@@ -20,11 +20,10 @@ def _unblob(raw: bytes, dim: int) -> tuple[float, ...]:
 
 
 def _cosine(left, right) -> float:
-    dot = sum(a * b for a, b in zip(left, right))
-    norm = math.sqrt(sum(a * a for a in left) * sum(b * b for b in right))
+    norm = math.sqrt(math.sumprod(left, left) * math.sumprod(right, right))
     if norm == 0:
         return 0.0
-    return dot / norm
+    return math.sumprod(left, right) / norm
 
 
 def _field(row, key: str, default=None):

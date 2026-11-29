@@ -1,3 +1,4 @@
+import struct
 import sys
 import tempfile
 import unittest
@@ -176,6 +177,142 @@ class SamePostFlagTest(unittest.TestCase):
                 }
             ],
         )
+
+    def test_verify_scan_requires_chat_model_upfront(self):
+        settings = {
+            "ai_base_url": "https://example.com/v1",
+            "ai_api_key": "k",
+            "ai_chat_model": "",
+            "ai_embedding_model": "text-embedding",
+            "ai_embedding_base_url": "",
+            "ai_embedding_api_key": "",
+            "ai_embedding_dim": 4,
+            "dup_high_threshold": 0.9,
+            "dup_low_threshold": 0.75,
+            "dup_vector_threshold": 0.85,
+        }
+        with self.assertRaises(review.ReviewError) as ctx:
+            review.scan(settings, mode="verify")
+        self.assertIn("Chat", str(ctx.exception))
+
+    def test_vector_scan_matches_within_group_and_alias_without_cross_group_eviction(self):
+        import math
+
+        dim = 64
+
+        def pack(vec):
+            return struct.pack(f"{dim}f", *vec)
+
+        def basis(idx, primary=0.0):
+            vec = [0.0] * dim
+            if primary:
+                vec[0] = primary
+                vec[idx] = math.sqrt(1.0 - primary * primary)
+            else:
+                vec[idx] = 1.0
+            return vec
+
+        with closing(db.connect()) as conn, conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS kp_embedding "
+                "(kp_id INTEGER PRIMARY KEY REFERENCES knowledge_point(id) ON DELETE CASCADE, "
+                "dim INTEGER NOT NULL, vector BLOB NOT NULL)"
+            )
+            g1 = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(NULL, 'G1', 'G1')"
+            ).lastrowid
+            g2 = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(NULL, 'G2', 'G2')"
+            ).lastrowid
+
+            # G1: k1-k2 相似度 0.96；k3 与指向 k1 的别名相似
+            k1 = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('G1卡A', 'G1卡A', ?, ?, ?)",
+                (g1, TS, TS),
+            ).lastrowid
+            k2 = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('G1卡B', 'G1卡B', ?, ?, ?)",
+                (g1, TS, TS),
+            ).lastrowid
+            k3 = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('G1卡C', 'G1卡C', ?, ?, ?)",
+                (g1, TS, TS),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
+                (k1, dim, pack(basis(0))),
+            )
+            conn.execute(
+                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
+                (k2, dim, pack(basis(1, primary=0.96))),
+            )
+            conn.execute(
+                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
+                (k3, dim, pack(basis(63))),
+            )
+            conn.execute(
+                "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
+                "VALUES(9999, ?, 1, ?)",
+                (k1, TS),
+            )
+            alias_vec = [0.0] * dim
+            alias_vec[63] = 0.99
+            alias_vec[62] = math.sqrt(1.0 - 0.99 * 0.99)
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, embed_dim, embedding, created_at) "
+                "VALUES(9999, 'G1别名源', 'G1别名源', ?, ?, ?, ?)",
+                (g1, dim, pack(alias_vec), TS),
+            )
+
+            # G2: 60 张卡，每张与 k1 相似度 0.97（> 0.96），彼此间相似度 0.9409（< 0.96）
+            # 若跨组做 Top-50 检索会把 k2 挤出 Top-50；按组内扫描则 (k1, k2) 必然命中
+            for idx in range(60):
+                kid = conn.execute(
+                    "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                    "VALUES(?, ?, ?, ?, ?)",
+                    (f"G2卡{idx}", f"G2卡{idx}", g2, TS, TS),
+                ).lastrowid
+                conn.execute(
+                    "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
+                    (kid, dim, pack(basis(idx + 2, primary=0.97))),
+                )
+
+        settings = {
+            "ai_base_url": "https://example.com/v1",
+            "ai_api_key": "k",
+            "ai_chat_model": "gpt",
+            "ai_embedding_model": "text-embedding",
+            "ai_embedding_base_url": "",
+            "ai_embedding_api_key": "",
+            "ai_embedding_dim": dim,
+            "dup_high_threshold": 0.9,
+            "dup_low_threshold": 0.75,
+            "dup_vector_threshold": 0.85,
+        }
+        report = review.scan(settings, mode="vector")
+        self.assertEqual(report["candidates"], 60)
+        self.assertEqual(report["alias_candidates"], 1)
+        self.assertGreater(report["truncated"], 0)
+
+        with closing(db.connect()) as conn:
+            g1_pairs = {
+                (r["left_kp_id"], r["right_kp_id"], r["reason"])
+                for r in conn.execute(
+                    "SELECT left_kp_id, right_kp_id, reason FROM dup_candidate "
+                    "WHERE left_kp_id IN (?, ?, ?) OR right_kp_id IN (?, ?, ?)",
+                    (k1, k2, k3, k1, k2, k3),
+                )
+            }
+        self.assertTrue(any(left == k1 and right == k2 for left, right, _ in g1_pairs))
+        self.assertTrue(
+            any(left == k1 and right == k3 and "G1别名源" in reason for left, right, reason in g1_pairs)
+        )
+        for left, right, _ in g1_pairs:
+            self.assertIn(left, {k1, k2, k3})
+            self.assertIn(right, {k1, k2, k3})
 
 
 if __name__ == "__main__":

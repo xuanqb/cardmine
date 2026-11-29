@@ -33,11 +33,10 @@ def _unblob(raw: bytes, dim: int) -> tuple[float, ...]:
 
 
 def _cosine(left, right) -> float:
-    dot = sum(a * b for a, b in zip(left, right))
-    norm = math.sqrt(sum(a * a for a in left) * sum(b * b for b in right))
+    norm = math.sqrt(math.sumprod(left, left) * math.sumprod(right, right))
     if norm == 0:
         return 0.0
-    return dot / norm
+    return math.sumprod(left, right) / norm
 
 
 def drop_vectors(conn, kp_id: int) -> None:
@@ -118,14 +117,15 @@ class VectorStore:
     def missing(self, limit: int) -> list:
         if self.kind == "vec":
             return self.conn.execute(
-                "SELECT id, front_md FROM knowledge_point "
-                "WHERE id NOT IN (SELECT kp_id FROM vec_kp) LIMIT ?",
+                "SELECT kp.id, kp.front_md FROM knowledge_point kp "
+                "LEFT JOIN vec_kp v ON v.kp_id = kp.id "
+                "WHERE v.kp_id IS NULL LIMIT ?",
                 (limit,),
             ).fetchall()
         return self.conn.execute(
-            "SELECT id, front_md FROM knowledge_point "
-            "WHERE id NOT IN (SELECT kp_id FROM kp_embedding WHERE dim = ?) "
-            "LIMIT ?",
+            "SELECT kp.id, kp.front_md FROM knowledge_point kp "
+            "LEFT JOIN kp_embedding e ON e.kp_id = kp.id AND e.dim = ? "
+            "WHERE e.kp_id IS NULL LIMIT ?",
             (self.dim, limit),
         ).fetchall()
 

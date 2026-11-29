@@ -1,6 +1,7 @@
 """审核队列：合并 / 保持独立 / 忽略，操作留痕与撤销，全库语义去重扫描。"""
 
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -765,6 +766,106 @@ def undo_action(action_id: int) -> dict:
     return {"action_id": action_id, "undone": True}
 
 
+_SUMPROD = math.sumprod
+
+
+def _normalize_vector(vector) -> tuple[float, ...] | None:
+    norm_sq = _SUMPROD(vector, vector)
+    if norm_sq <= 0.0:
+        return None
+    inv = 1.0 / math.sqrt(norm_sq)
+    return tuple(x * inv for x in vector)
+
+
+def _build_owner_resolver(conn, valid_ids: set[int]) -> Callable[[int | None], int | None]:
+    edges = {
+        int(row["source_kp_id"]): int(row["survivor_kp_id"])
+        for row in conn.execute("SELECT source_kp_id, survivor_kp_id FROM kp_merge_edge")
+    }
+    cache: dict[int, int | None] = {}
+
+    def owner_of(kp_id: int | None) -> int | None:
+        if kp_id is None:
+            return None
+        key = int(kp_id)
+        if key in cache:
+            return cache[key]
+        current = key
+        seen: set[int] = set()
+        while current in edges and current not in seen and len(seen) < aliases.MAX_CHAIN:
+            seen.add(current)
+            current = edges[current]
+        resolved = current if current not in seen and current in valid_ids else None
+        cache[key] = resolved
+        return resolved
+
+    return owner_of
+
+
+def _score_group_pairs(
+    grouped_cards: dict[int | None, list[tuple[int, tuple[float, ...]]]],
+    excluded: set[tuple[int, int]],
+    threshold: float,
+    total_rows: int,
+    progress: Progress | None,
+) -> tuple[list[tuple[float, int, int]], int]:
+    scored: list[tuple[float, int, int]] = []
+    pairs = 0
+    done = 0
+    for group_items in grouped_cards.values():
+        count = len(group_items)
+        for i in range(count):
+            left_id, left_vec = group_items[i]
+            for j in range(i + 1, count):
+                right_id, right_vec = group_items[j]
+                pairs += 1
+                key = _pair_key(left_id, right_id)
+                if key in excluded:
+                    continue
+                score = _SUMPROD(left_vec, right_vec)
+                if score >= threshold:
+                    scored.append((score, key[0], key[1]))
+            done += 1
+            if done % 20 == 0:
+                _notify(progress, "相似度检索", done, total_rows)
+    scored.sort(key=lambda item: item[0], reverse=True)
+    _notify(progress, "相似度检索", total_rows, total_rows)
+    return scored, pairs
+
+
+def _score_alias_pairs(
+    alias_rows: list[dict],
+    grouped_cards: dict[int | None, list[tuple[int, tuple[float, ...]]]],
+    owner_of: Callable[[int | None], int | None],
+    excluded: set[tuple[int, int]],
+    threshold: float,
+    progress: Progress | None,
+) -> list[tuple[float, int, int, str]]:
+    alias_best: dict[tuple[int, int], tuple[float, int, int, str]] = {}
+    total = len(alias_rows)
+    for index, alias_row in enumerate(alias_rows, start=1):
+        owner = owner_of(alias_row["owner_kp_id"])
+        if owner is None:
+            continue
+        alias_vec = _normalize_vector(alias_row["vector"])
+        if alias_vec is None:
+            continue
+        for active_id, active_vec in grouped_cards.get(alias_row["group_id"], ()):
+            if active_id == owner or _pair_key(owner, active_id) in excluded:
+                continue
+            score = _SUMPROD(alias_vec, active_vec)
+            if score < threshold:
+                continue
+            key = (owner, active_id)
+            current = alias_best.get(key)
+            if current is None or score > current[0]:
+                alias_best[key] = (score, owner, active_id, alias_row["front_md"])
+        if index % 20 == 0:
+            _notify(progress, "别名比对", index, total)
+    _notify(progress, "别名比对", total, total)
+    return sorted(alias_best.values(), key=lambda item: item[0], reverse=True)
+
+
 def scan(
     settings: dict, progress: Progress | None = None, mode: str = "verify"
 ) -> dict:
@@ -791,6 +892,8 @@ def _scan(
     )
     if not client.embeddings_configured:
         raise ReviewError("未配置 Embedding 模型，无法执行全库扫描")
+    if not vector_only and not client.configured:
+        raise ReviewError("未配置 Chat 模型，无法执行 AI 复核扫描")
     high = float(settings["dup_high_threshold"])
     low = min(high, float(settings["dup_low_threshold"]))
     threshold = (
@@ -823,81 +926,35 @@ def _scan(
 
         vectors = merger.store.load_all()
         rows = conn.execute(
-            "SELECT id, front_md, module_id, group_id FROM knowledge_point ORDER BY id"
+            "SELECT id, front_md, group_id FROM knowledge_point ORDER BY id"
         ).fetchall()
-        items = [
-            (row["id"], vectors[row["id"]])
-            for row in rows
-            if row["id"] in vectors
-        ]
         fronts = {row["id"]: row["front_md"] for row in rows}
-        group_of = {row["id"]: row["group_id"] for row in rows}
+        grouped_cards: dict[int | None, list[tuple[int, tuple[float, ...]]]] = {}
+        total_rows = 0
+        for row in rows:
+            kp_id = row["id"]
+            raw_vec = vectors.get(kp_id)
+            if raw_vec is None:
+                continue
+            unit = _normalize_vector(raw_vec)
+            if unit is None:
+                continue
+            grouped_cards.setdefault(row["group_id"], []).append((kp_id, unit))
+            total_rows += 1
+
         alias_rows = aliases.load_all(conn, merger.dim)
         excluded = _active_exclusion_pairs(conn)
+        owner_of = _build_owner_resolver(conn, set(fronts))
 
-        scored: list[tuple[float, int, int]] = []
-        seen: set[tuple[int, int]] = set()
-        total_rows = len(items)
-        scan_k = 50
-        for index, (left_id, left_vector) in enumerate(items):
-            try:
-                hits = merger.store.search(left_vector, k=scan_k)
-            except sqlite3.Error as exc:
-                errors.append(f"相似度检索失败: {exc}")
-                break
-            for right_id, score in hits:
-                if right_id == left_id or right_id not in fronts:
-                    continue
-                if group_of.get(right_id) != group_of.get(left_id):
-                    continue
-                key = _pair_key(left_id, right_id)
-                if key in seen:
-                    continue
-                seen.add(key)
-                if key in excluded or score < threshold:
-                    continue
-                scored.append((score, key[0], key[1]))
-            if index % 20 == 0:
-                _notify(progress, "相似度检索", index, total_rows)
-
-        pairs = len(seen)
+        scored, pairs = _score_group_pairs(
+            grouped_cards, excluded, threshold, total_rows, progress
+        )
         above = len(scored)
-        scored.sort(key=lambda item: item[0], reverse=True)
-        _notify(progress, "相似度检索", total_rows, total_rows)
 
-        alias_best: dict[tuple[int, int], tuple[float, int, int, str]] = {}
-        for index, alias_row in enumerate(alias_rows, start=1):
-            owner = aliases.resolve_owner(conn, alias_row["owner_kp_id"])
-            if owner is None or owner not in fronts:
-                continue
-            try:
-                alias_hits = merger.store.search(alias_row["vector"], k=30)
-            except sqlite3.Error as exc:
-                errors.append(f"别名检索失败: {exc}")
-                break
-            for active_id, score in alias_hits:
-                if active_id == owner or active_id not in fronts or score < threshold:
-                    continue
-                if alias_row["group_id"] != group_of.get(active_id):
-                    continue
-                if _pair_key(owner, active_id) in excluded:
-                    continue
-                key = (owner, active_id)
-                current = alias_best.get(key)
-                if current is None or score > current[0]:
-                    alias_best[key] = (
-                        score,
-                        owner,
-                        active_id,
-                        alias_row["front_md"],
-                    )
-            if index % 20 == 0:
-                _notify(progress, "别名比对", index, len(alias_rows))
-        alias_scored = sorted(
-            alias_best.values(), key=lambda item: item[0], reverse=True
+        alias_scored = _score_alias_pairs(
+            alias_rows, grouped_cards, owner_of, excluded, threshold, progress
         )
         alias_above = len(alias_scored)
-        _notify(progress, "别名比对", len(alias_rows), len(alias_rows))
 
         existing = {
             frozenset((row["left_kp_id"], row["right_kp_id"]))
@@ -927,20 +984,18 @@ def _scan(
 
         if vector_only:
             total_to_write = len(shortlist) + len(alias_shortlist)
+            now = utc_now()
+            rows_to_insert: list[tuple[int, int, float, str, str]] = []
             for index, (score, left_id, right_id) in enumerate(shortlist, start=1):
-                conn.execute(
-                    "INSERT INTO dup_candidate"
-                    "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
-                    "VALUES(?, ?, NULL, ?, ?, ?)",
+                rows_to_insert.append(
                     (
                         left_id,
                         right_id,
                         score,
                         f"相似度 {score:.2f}（未 AI 复核）",
-                        utc_now(),
-                    ),
+                        now,
+                    )
                 )
-                conn.commit()
                 inserted += 1
                 created_pairs.add(frozenset((left_id, right_id)))
                 if index % 10 == 0:
@@ -955,13 +1010,9 @@ def _scan(
                     f"相似度 {score:.2f}（未 AI 复核；与已合并来源"
                     f"「{alias_front[:60]}」相似）"
                 )
-                conn.execute(
-                    "INSERT INTO dup_candidate"
-                    "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
-                    "VALUES(?, ?, NULL, ?, ?, ?)",
-                    (owner_id, active_id, score, reason_text, utc_now()),
+                rows_to_insert.append(
+                    (owner_id, active_id, score, reason_text, now)
                 )
-                conn.commit()
                 created_pairs.add(pair)
                 alias_inserted += 1
                 if index % 10 == 0:
@@ -971,6 +1022,14 @@ def _scan(
                         len(shortlist) + index,
                         total_to_write,
                     )
+            if rows_to_insert:
+                conn.executemany(
+                    "INSERT INTO dup_candidate"
+                    "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
+                    "VALUES(?, ?, NULL, ?, ?, ?)",
+                    rows_to_insert,
+                )
+                conn.commit()
             _notify(progress, "写入候选", total_to_write, total_to_write)
         else:
             for index, (score, left_id, right_id) in enumerate(shortlist, start=1):

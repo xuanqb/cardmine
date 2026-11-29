@@ -424,21 +424,27 @@ function renderScanProgress(job) {
 
 function renderScanSummary(report) {
   scanSummary.hidden = false;
+  const totalCandidates =
+    (report.candidates || 0) + (report.alias_candidates || 0);
+  const totalAbove =
+    (report.above_threshold || 0) + (report.alias_above_threshold || 0);
+  const totalReviewed =
+    (report.reviewed || 0) + (report.alias_reviewed || 0);
   const parts =
     report.mode === "vector"
       ? [
           `扫描 ${report.knowledge_points || 0} 张卡`,
-          `${report.above_threshold || 0} 对 ≥ ${(report.threshold || 0).toFixed(2)}`,
-          `新增候选 ${report.candidates || 0} 条`,
+          `${totalAbove} 对 ≥ ${(report.threshold || 0).toFixed(2)}`,
+          `新增候选 ${totalCandidates} 条`,
         ]
       : [
           `扫描 ${report.knowledge_points || 0} 张卡`,
           `${report.pairs || 0} 对候选`,
-          `超阈值 ${report.above_threshold || 0} 对`,
-          `AI 复核 ${report.reviewed || 0} 对`,
-          `新增候选 ${report.candidates || 0} 条`,
+          `超阈值 ${totalAbove} 对`,
+          `AI 复核 ${totalReviewed} 对`,
+          `新增候选 ${totalCandidates} 条`,
         ];
-  if (report.mode === "vector" && report.truncated) {
+  if (report.truncated) {
     parts.push(`已截断 ${report.truncated} 对`);
   }
   parts.push(`${((report.elapsed_ms || 0) / 1000).toFixed(1)} 秒`);
