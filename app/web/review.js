@@ -190,33 +190,6 @@ function keepSideControl(item, leftPane, rightPane) {
   return row;
 }
 
-function renderReason(item) {
-  const reason = document.createElement("p");
-  reason.className = "candidate-reason";
-  const text = item.reason || "—";
-  const snippet = item.alias_snippet;
-  const marker = snippet ? `「${snippet}」` : "";
-  const idx = marker ? text.indexOf(marker) : -1;
-  if (idx === -1) {
-    reason.textContent = text;
-    return reason;
-  }
-
-  const before = text.slice(0, idx + 1);
-  const after = text.slice(idx + 1 + snippet.length);
-  const link = document.createElement("a");
-  if (item.alias_post_id && item.alias_mention_id) {
-    link.href = `/posts/${item.alias_post_id}?mention=${item.alias_mention_id}`;
-    link.title = `来自《${item.alias_post_title || "面经"}》，点击定位到面经原题与原文`;
-  } else {
-    link.href = `/cards/${item.left_kp_id}#alias-section`;
-    link.title = "点击查看归属卡片的去重别名";
-  }
-  link.textContent = snippet;
-  reason.append(before, link, after);
-  return reason;
-}
-
 function renderCandidate(item) {
   const card = document.createElement("article");
   card.className = "candidate";
@@ -264,7 +237,9 @@ function renderCandidate(item) {
   const rightPane = cardPane(item, "right", chosen);
   compare.append(leftPane, rightPane);
 
-  const reason = renderReason(item);
+  const reason = document.createElement("p");
+  reason.className = "candidate-reason";
+  reason.textContent = item.reason || "—";
 
   card.append(head, compare);
 

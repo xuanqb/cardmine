@@ -1,7 +1,6 @@
 """审核队列：合并 / 保持独立 / 忽略，操作留痕与撤销，全库语义去重扫描。"""
 
 import json
-import re
 import sqlite3
 import threading
 import time
@@ -96,184 +95,6 @@ def _active_exclusion_pairs(conn) -> set[tuple[int, int]]:
         )
         conn.commit()
     return active
-
-
-_ALIAS_REASON_RE = re.compile(r"与已合并来源「(.*?)」(?:相似度|相似）)")
-_ALIAS_FALLBACK_RE = re.compile(r"与已合并来源「([^」]+)」")
-
-
-def _extract_alias_snippet(reason: str | None) -> str | None:
-    if not reason:
-        return None
-    match = _ALIAS_REASON_RE.search(reason) or _ALIAS_FALLBACK_RE.search(reason)
-    return match.group(1) if match else None
-
-
-def _load_aliases_for_owners(conn, target_owners: set[int]) -> dict[int, list[sqlite3.Row]]:
-    edges = {
-        int(row["source_kp_id"]): int(row["survivor_kp_id"])
-        for row in conn.execute("SELECT source_kp_id, survivor_kp_id FROM kp_merge_edge")
-    }
-    cache: dict[int, int | None] = {}
-
-    def owner_of(kp_id: int) -> int | None:
-        if kp_id in cache:
-            return cache[kp_id]
-        current = kp_id
-        seen: set[int] = set()
-        while current in edges and current not in seen and len(seen) < aliases.MAX_CHAIN:
-            seen.add(current)
-            current = edges[current]
-        resolved = None if current in seen else current
-        cache[kp_id] = resolved
-        return resolved
-
-    by_owner: dict[int, list[sqlite3.Row]] = {}
-    for row in conn.execute(
-        "SELECT owner_kp_id, front_md, merge_action_id FROM kp_alias ORDER BY id"
-    ):
-        resolved = owner_of(int(row["owner_kp_id"]))
-        if resolved in target_owners:
-            by_owner.setdefault(resolved, []).append(row)
-    return by_owner
-
-
-def _pick_alias_row(rows: list[sqlite3.Row], snippet: str) -> sqlite3.Row | None:
-    for row in rows:
-        if (row["front_md"] or "")[:60] == snippet:
-            return row
-    for row in rows:
-        if (row["front_md"] or "").startswith(snippet):
-            return row
-    return None
-
-
-def _mention_ids_from_action(
-    payload: dict | None, front_md: str, snippet: str
-) -> list[int]:
-    if not isinstance(payload, dict):
-        return []
-    mentions = payload.get("mentions") or []
-    if not mentions:
-        return []
-    mention_kp_ids = {m.get("kp_id") for m in mentions if m.get("kp_id") is not None}
-    kps = payload.get("kps") or []
-    source_kp_id = None
-    for kp in kps:
-        if kp.get("id") not in mention_kp_ids:
-            continue
-        if (kp.get("front_md") or "") == front_md:
-            source_kp_id = kp.get("id")
-            break
-    if source_kp_id is None:
-        for kp in kps:
-            if kp.get("id") in mention_kp_ids and (kp.get("front_md") or "").startswith(
-                snippet
-            ):
-                source_kp_id = kp.get("id")
-                break
-    if source_kp_id is None:
-        return []
-    matched = [m for m in mentions if m.get("kp_id") == source_kp_id and m.get("id")]
-    matched.sort(
-        key=lambda m: (
-            0 if (m.get("raw_text") or "") == front_md else 1,
-            m.get("seq") or 0,
-            m.get("id") or 0,
-        )
-    )
-    return [int(m["id"]) for m in matched]
-
-
-def _attach_alias_sources(conn, items: list[dict]) -> None:
-    targets: list[tuple[dict, str]] = []
-    for item in items:
-        snippet = _extract_alias_snippet(item.get("reason"))
-        item["alias_snippet"] = snippet
-        item["alias_post_id"] = None
-        item["alias_post_title"] = None
-        item["alias_mention_id"] = None
-        if snippet:
-            targets.append((item, snippet))
-    if not targets:
-        return
-
-    left_ids = {int(item["left_kp_id"]) for item, _ in targets}
-    by_owner = _load_aliases_for_owners(conn, left_ids)
-
-    matched_aliases: list[tuple[dict, str, sqlite3.Row | None]] = []
-    action_ids: set[int] = set()
-    for item, snippet in targets:
-        alias_row = _pick_alias_row(
-            by_owner.get(int(item["left_kp_id"]), []), snippet
-        )
-        matched_aliases.append((item, snippet, alias_row))
-        if alias_row is not None and alias_row["merge_action_id"] is not None:
-            action_ids.add(int(alias_row["merge_action_id"]))
-
-    payloads: dict[int, dict] = {}
-    if action_ids:
-        placeholders = ", ".join("?" for _ in action_ids)
-        for row in conn.execute(
-            f"SELECT id, payload FROM review_action WHERE id IN ({placeholders})",
-            tuple(action_ids),
-        ):
-            try:
-                payloads[int(row["id"])] = json.loads(row["payload"])
-            except (TypeError, ValueError):
-                continue
-
-    candidate_mentions: list[tuple[dict, list[int]]] = []
-    mention_id_pool: set[int] = set()
-    for item, snippet, alias_row in matched_aliases:
-        ids: list[int] = []
-        if alias_row is not None and alias_row["merge_action_id"] is not None:
-            ids = _mention_ids_from_action(
-                payloads.get(int(alias_row["merge_action_id"])),
-                alias_row["front_md"] or "",
-                snippet,
-            )
-        if not ids:
-            front_full = alias_row["front_md"] if alias_row is not None else None
-            if front_full:
-                rows = conn.execute(
-                    "SELECT id FROM mention WHERE kp_id = ? AND raw_text = ? ORDER BY id LIMIT 1",
-                    (item["left_kp_id"], front_full),
-                ).fetchall()
-            else:
-                escaped = (
-                    snippet.replace("\\", "\\\\")
-                    .replace("%", "\\%")
-                    .replace("_", "\\_")
-                )
-                rows = conn.execute(
-                    "SELECT id FROM mention WHERE kp_id = ? AND raw_text LIKE ? ESCAPE '\\' ORDER BY id LIMIT 1",
-                    (item["left_kp_id"], f"{escaped}%"),
-                ).fetchall()
-            ids = [int(row["id"]) for row in rows]
-        candidate_mentions.append((item, ids))
-        mention_id_pool.update(ids)
-
-    if not mention_id_pool:
-        return
-    placeholders = ", ".join("?" for _ in mention_id_pool)
-    mention_info = {
-        int(row["id"]): row
-        for row in conn.execute(
-            f"SELECT m.id, m.post_id, p.title AS post_title "
-            f"FROM mention m JOIN post p ON p.id = m.post_id "
-            f"WHERE m.id IN ({placeholders})",
-            tuple(mention_id_pool),
-        )
-    }
-    for item, ids in candidate_mentions:
-        for mention_id in ids:
-            info = mention_info.get(mention_id)
-            if info is not None:
-                item["alias_mention_id"] = int(info["id"])
-                item["alias_post_id"] = int(info["post_id"])
-                item["alias_post_title"] = info["post_title"]
-                break
 
 
 def _attach_card_sources(conn, items: list[dict]) -> None:
@@ -412,7 +233,6 @@ def list_candidates(
         ).fetchall()
 
         items = [dict(row) for row in rows]
-        _attach_alias_sources(conn, items)
         _attach_card_sources(conn, items)
 
     return {

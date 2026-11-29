@@ -127,36 +127,26 @@ class SamePostFlagTest(unittest.TestCase):
             ],
         )
 
-    def test_resolves_alias_source_post_and_mention_across_chain_merge(self):
+    def test_attaches_left_and_right_sources_when_mention_is_null(self):
         with closing(db.connect()) as conn, conn:
-            first = self._seed(conn, "目标面经", ["Spring事务失效场景"])
-            second = self._seed(conn, "另一面经", ["Spring代理与事务"])
-            final = self._seed(conn, "第三面经", ["Spring核心问题", "待对比问题"])
-            mention_row = conn.execute(
-                "SELECT m.id, m.post_id FROM mention m WHERE m.kp_id = ?",
-                (first["Spring事务失效场景"],),
+            left = self._seed(conn, "左面经", ["左卡"])
+            right = self._seed(conn, "右面经", ["右卡"])
+            left_mention = conn.execute(
+                "SELECT id, post_id FROM mention WHERE kp_id = ?",
+                (left["左卡"],),
             ).fetchone()
-
-        # 第一次合并：second 保留，first 被合并成 alias
-        review.merge_cards(
-            second["Spring代理与事务"],
-            [first["Spring事务失效场景"]],
-        )
-        # 第二次链式合并：final 保留，second 被合并（first 的 alias 需经 kp_merge_edge 追到 final）
-        review.merge_cards(
-            final["Spring核心问题"],
-            [second["Spring代理与事务"]],
-        )
-
-        with closing(db.connect()) as conn, conn:
+            right_mention = conn.execute(
+                "SELECT id, post_id FROM mention WHERE kp_id = ?",
+                (right["右卡"],),
+            ).fetchone()
             conn.execute(
                 "INSERT INTO dup_candidate"
                 "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
-                "VALUES(?, ?, NULL, 0.90, ?, ?)",
+                "VALUES(?, ?, NULL, 0.87, ?, ?)",
                 (
-                    final["Spring核心问题"],
-                    final["待对比问题"],
-                    "相似度 0.90（未 AI 复核；与已合并来源「Spring事务失效场景」相似）",
+                    left["左卡"],
+                    right["右卡"],
+                    "相似度 0.87（未 AI 复核）",
                     TS,
                 ),
             )
@@ -164,49 +154,28 @@ class SamePostFlagTest(unittest.TestCase):
         data = review.list_candidates("pending", 1, 10)
         self.assertEqual(len(data["items"]), 1)
         item = data["items"][0]
-        self.assertEqual(item["alias_snippet"], "Spring事务失效场景")
-        self.assertEqual(item["alias_post_id"], mention_row["post_id"])
-        self.assertEqual(item["alias_post_title"], "目标面经")
-        self.assertEqual(item["alias_mention_id"], mention_row["id"])
-
-    def test_alias_without_mention_returns_snippet_only(self):
-        with closing(db.connect()) as conn, conn:
-            seeded = self._seed(conn, "普通面经", ["保留卡", "待对比卡"])
-            group_id = conn.execute(
-                "SELECT group_id FROM knowledge_point WHERE id = ?",
-                (seeded["保留卡"],),
-            ).fetchone()["group_id"]
-            manual_id = conn.execute(
-                "INSERT INTO knowledge_point"
-                "(front_md, front_norm, group_id, origin, created_at, updated_at) "
-                "VALUES('手工来源卡', '手工来源卡', ?, 'manual', ?, ?)",
-                (group_id, TS, TS),
-            ).lastrowid
-
-        review.merge_cards(seeded["保留卡"], [manual_id])
-
-        with closing(db.connect()) as conn, conn:
-            conn.execute(
-                "INSERT INTO dup_candidate"
-                "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
-                "VALUES(?, ?, NULL, 0.88, ?, ?)",
-                (
-                    seeded["保留卡"],
-                    seeded["待对比卡"],
-                    "与已合并来源「手工来源卡」相似度 0.88",
-                    TS,
-                ),
-            )
-
-        data = review.list_candidates("pending", 1, 10)
-        item = data["items"][0]
-        self.assertEqual(item["alias_snippet"], "手工来源卡")
-        self.assertIsNone(item["alias_post_id"])
-        self.assertIsNone(item["alias_mention_id"])
-        self.assertEqual(len(item["left_sources"]), 1)
-        self.assertEqual(item["left_sources"][0]["post_title"], "普通面经")
-        self.assertEqual(len(item["right_sources"]), 1)
-        self.assertEqual(item["right_sources"][0]["post_title"], "普通面经")
+        self.assertEqual(
+            item["left_sources"],
+            [
+                {
+                    "post_id": left_mention["post_id"],
+                    "post_title": "左面经",
+                    "mention_id": left_mention["id"],
+                    "section": None,
+                }
+            ],
+        )
+        self.assertEqual(
+            item["right_sources"],
+            [
+                {
+                    "post_id": right_mention["post_id"],
+                    "post_title": "右面经",
+                    "mention_id": right_mention["id"],
+                    "section": None,
+                }
+            ],
+        )
 
 
 if __name__ == "__main__":
