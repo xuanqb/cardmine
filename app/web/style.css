@@ -2842,6 +2842,8 @@ button.mention-locate {
 }
 
 .compare-pane {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   padding: 12px 14px;
   border: 1px solid var(--border);
@@ -2884,7 +2886,8 @@ button.mention-locate {
 }
 
 .compare-source {
-  margin: 8px 0 0;
+  margin: auto 0 0;
+  padding-top: 10px;
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.5;
