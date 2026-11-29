@@ -226,7 +226,9 @@ function renderCandidate(item) {
     source.textContent = `${section}「${item.mention_text}」`;
     if (item.post_id) {
       const link = document.createElement("a");
-      link.href = `/posts/${item.post_id}`;
+      link.href = item.mention_id
+        ? `/posts/${item.post_id}?mention=${item.mention_id}`
+        : `/posts/${item.post_id}`;
       link.textContent = `来自《${item.post_title || "面经"}》`;
       source.append(" ", link);
     }
