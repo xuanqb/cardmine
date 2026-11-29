@@ -190,6 +190,27 @@ function keepSideControl(item, leftPane, rightPane) {
   return row;
 }
 
+function parseCandidateReason(raw) {
+  let text = (raw || "").trim();
+  if (!text || text.includes("未 AI 复核")) {
+    return { aiStatus: "none", text: "" };
+  }
+  text = text
+    .replace(/^与已合并来源「[\s\S]*?」相似度\s*\d+(?:\.\d+)?(?:；\s*)?/, "")
+    .replace(/（与已合并来源「[\s\S]*?」相似）$/, "")
+    .trim();
+  if (text.startsWith("LLM 复核失败")) {
+    return { aiStatus: "failed", text };
+  }
+  if (!text) {
+    return { aiStatus: "none", text: "" };
+  }
+  if (/^相似度\s*\d+(?:\.\d+)?$/.test(text)) {
+    return { aiStatus: "none", text: "" };
+  }
+  return { aiStatus: "done", text };
+}
+
 function renderCandidate(item) {
   const card = document.createElement("article");
   card.className = "candidate";
@@ -219,6 +240,24 @@ function renderCandidate(item) {
 
   head.append(selectLabel, score);
 
+  const parsedReason = parseCandidateReason(item.reason);
+
+  const aiTag = document.createElement("span");
+  if (parsedReason.aiStatus === "done") {
+    aiTag.className = "candidate-tag ai";
+    aiTag.textContent = "已 AI 复核";
+    aiTag.title = "经过 AI 语义复核";
+  } else if (parsedReason.aiStatus === "failed") {
+    aiTag.className = "candidate-tag warn";
+    aiTag.textContent = "AI 复核失败";
+    aiTag.title = parsedReason.text || "AI 复核调用失败";
+  } else {
+    aiTag.className = "candidate-tag";
+    aiTag.textContent = "未 AI 复核";
+    aiTag.title = "仅按向量相似度匹配，未经 AI 复核";
+  }
+  head.append(aiTag);
+
   if (item.same_post) {
     const tag = document.createElement("span");
     tag.className = "candidate-tag";
@@ -236,10 +275,6 @@ function renderCandidate(item) {
   const leftPane = cardPane(item, "left", chosen);
   const rightPane = cardPane(item, "right", chosen);
   compare.append(leftPane, rightPane);
-
-  const reason = document.createElement("p");
-  reason.className = "candidate-reason";
-  reason.textContent = item.reason || "—";
 
   card.append(head, compare);
 
@@ -259,7 +294,12 @@ function renderCandidate(item) {
     card.append(source);
   }
 
-  card.append(reason);
+  if (parsedReason.text) {
+    const reason = document.createElement("p");
+    reason.className = "candidate-reason";
+    reason.textContent = parsedReason.text;
+    card.append(reason);
+  }
   if (item.status === "pending") {
     card.append(keepSideControl(item, leftPane, rightPane));
     card.append(candidateActions(item));

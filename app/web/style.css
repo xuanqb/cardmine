@@ -2783,8 +2783,9 @@ button.mention-locate {
 
 .candidate-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   margin-bottom: 12px;
 }
 
@@ -2816,6 +2817,18 @@ button.mention-locate {
   color: var(--text-muted);
   font-size: 11px;
   line-height: 17px;
+}
+
+.candidate-tag.ai {
+  border-color: rgba(5, 150, 105, 0.3);
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+}
+
+.candidate-tag.warn {
+  border-color: rgba(217, 119, 6, 0.28);
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .candidate-head .badge {
