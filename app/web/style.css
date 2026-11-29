@@ -2870,6 +2870,23 @@ button.mention-locate {
   color: var(--brand-strong);
 }
 
+.compare-source {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.compare-source a {
+  color: var(--brand-strong);
+  text-decoration: none;
+}
+
+.compare-source a:hover {
+  text-decoration: underline;
+}
+
 .compare-back {
   margin: 8px 0 0;
   color: var(--text-muted);

@@ -203,6 +203,10 @@ class SamePostFlagTest(unittest.TestCase):
         self.assertEqual(item["alias_snippet"], "手工来源卡")
         self.assertIsNone(item["alias_post_id"])
         self.assertIsNone(item["alias_mention_id"])
+        self.assertEqual(len(item["left_sources"]), 1)
+        self.assertEqual(item["left_sources"][0]["post_title"], "普通面经")
+        self.assertEqual(len(item["right_sources"]), 1)
+        self.assertEqual(item["right_sources"][0]["post_title"], "普通面经")
 
 
 if __name__ == "__main__":

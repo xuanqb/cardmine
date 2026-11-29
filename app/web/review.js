@@ -86,11 +86,35 @@ function cardPane(item, side, chosen) {
   front.href = `/cards/${isLeft ? item.left_kp_id : item.right_kp_id}`;
   front.textContent = isLeft ? item.left_front : item.right_front;
 
+  const sources = isLeft ? item.left_sources || [] : item.right_sources || [];
+  let sourceEl = null;
+  if (sources.length) {
+    sourceEl = document.createElement("p");
+    sourceEl.className = "compare-source";
+    sourceEl.append("来自 ");
+    const shown = sources.slice(0, 2);
+    shown.forEach((src, idx) => {
+      if (idx > 0) sourceEl.append("、");
+      const link = document.createElement("a");
+      link.href = `/posts/${src.post_id}?mention=${src.mention_id}`;
+      link.textContent = `《${src.post_title || "面经"}》`;
+      link.title = src.section
+        ? `${src.section} · 点击定位到原题和原文`
+        : "点击定位到原题和原文";
+      sourceEl.append(link);
+    });
+    if (sources.length > 2) {
+      sourceEl.append(` 等 ${sources.length} 篇`);
+    }
+  }
+
   const back = document.createElement("p");
   back.className = "compare-back";
   back.textContent = excerpt(isLeft ? item.left_back : item.right_back);
 
-  pane.append(head, module, front, back);
+  pane.append(head, module, front);
+  if (sourceEl) pane.append(sourceEl);
+  pane.append(back);
   return pane;
 }
 

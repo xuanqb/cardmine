@@ -276,6 +276,79 @@ def _attach_alias_sources(conn, items: list[dict]) -> None:
                 break
 
 
+def _attach_card_sources(conn, items: list[dict]) -> None:
+    if not items:
+        return
+    kp_ids: set[int] = set()
+    fronts: dict[int, str] = {}
+    for item in items:
+        item["left_sources"] = []
+        item["right_sources"] = []
+        for side_id, side_front in (
+            ("left_kp_id", "left_front"),
+            ("right_kp_id", "right_front"),
+        ):
+            kp_id = item.get(side_id)
+            if kp_id is not None:
+                kp_int = int(kp_id)
+                kp_ids.add(kp_int)
+                fronts.setdefault(kp_int, item.get(side_front) or "")
+    if not kp_ids:
+        return
+
+    placeholders = ", ".join("?" for _ in kp_ids)
+    rows = conn.execute(
+        f"SELECT m.id AS mention_id, m.kp_id, m.raw_text, m.section, m.created_at, "
+        f"p.id AS post_id, p.title AS post_title "
+        f"FROM mention m JOIN post p ON p.id = m.post_id "
+        f"WHERE m.kp_id IN ({placeholders}) "
+        f"ORDER BY m.created_at DESC, m.id DESC",
+        tuple(kp_ids),
+    ).fetchall()
+
+    by_kp_raw: dict[int, list[sqlite3.Row]] = {}
+    for row in rows:
+        by_kp_raw.setdefault(int(row["kp_id"]), []).append(row)
+
+    def build_sources(kp_id: int | None, preferred_mention_id: int | None = None) -> list[dict]:
+        if kp_id is None:
+            return []
+        kp_int = int(kp_id)
+        candidates = by_kp_raw.get(kp_int)
+        if not candidates:
+            return []
+        front = fronts.get(kp_int, "")
+        ordered = sorted(
+            candidates,
+            key=lambda r: (
+                0 if preferred_mention_id is not None and int(r["mention_id"]) == int(preferred_mention_id) else 1,
+                0 if (r["raw_text"] or "") == front else 1,
+            ),
+        )
+        seen_posts: set[int] = set()
+        result: list[dict] = []
+        for r in ordered:
+            post_id = int(r["post_id"])
+            if post_id in seen_posts:
+                continue
+            seen_posts.add(post_id)
+            result.append(
+                {
+                    "post_id": post_id,
+                    "post_title": r["post_title"],
+                    "mention_id": int(r["mention_id"]),
+                    "section": r["section"],
+                }
+            )
+        return result
+
+    for item in items:
+        item["left_sources"] = build_sources(item.get("left_kp_id"))
+        item["right_sources"] = build_sources(
+            item.get("right_kp_id"), item.get("mention_id")
+        )
+
+
 def list_candidates(
     status: str = "pending",
     page: int = 1,
@@ -340,6 +413,7 @@ def list_candidates(
 
         items = [dict(row) for row in rows]
         _attach_alias_sources(conn, items)
+        _attach_card_sources(conn, items)
 
     return {
         "items": items,
