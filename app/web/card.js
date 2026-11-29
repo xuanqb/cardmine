@@ -1293,7 +1293,9 @@ function initInfoFoldState() {
   const saved = readInfoFoldState();
   for (const details of detailsList) {
     const key = details.dataset.foldKey;
-    if (key && typeof saved[key] === "boolean") {
+    if (key === "aliases" && window.location.hash === "#alias-section") {
+      details.open = true;
+    } else if (key && typeof saved[key] === "boolean") {
       details.open = saved[key];
     }
   }

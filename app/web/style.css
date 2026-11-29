@@ -2900,6 +2900,15 @@ button.mention-locate {
   font-size: 12px;
 }
 
+.candidate-reason a {
+  color: var(--brand-strong);
+  text-decoration: none;
+}
+
+.candidate-reason a:hover {
+  text-decoration: underline;
+}
+
 .keep-side {
   display: flex;
   align-items: center;
