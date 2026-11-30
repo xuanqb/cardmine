@@ -2111,6 +2111,188 @@ def takeover_target(
     }
 
 
+def _merge_survivor(conn, payload: dict, kps: list[dict]) -> int | None:
+    survivor_id = payload.get("survivor_id")
+    if survivor_id is not None:
+        return int(survivor_id)
+    alive = [
+        int(kp["id"])
+        for kp in kps
+        if kp.get("id") is not None
+        and conn.execute(
+            "SELECT 1 FROM knowledge_point WHERE id = ?", (kp["id"],)
+        ).fetchone()
+    ]
+    return alive[0] if len(alive) == 1 else None
+
+
+def _orphan_relations(
+    conn, target_id: int, fronts: dict[int, tuple[str, str]]
+) -> dict[int, dict]:
+    """为目标上未关联的 note 找出来源合并记录或同正面卡片。"""
+    if not fronts:
+        return {}
+
+    rows = conn.execute(
+        "SELECT id, action, payload, created_at FROM review_action "
+        "WHERE undone_at IS NULL AND action IN ('merge', 'merge_cards') "
+        "ORDER BY id"
+    ).fetchall()
+
+    merged_into: dict[int, int] = {}
+    note_actions: dict[int, dict] = {}
+    for row in rows:
+        try:
+            payload = json.loads(row["payload"])
+        except (TypeError, json.JSONDecodeError):
+            continue
+        kps = payload.get("kps") or []
+        if len(kps) < 2:
+            continue
+
+        survivor_id = _merge_survivor(conn, payload, kps)
+        if survivor_id is not None:
+            for kp in kps:
+                if kp.get("id") is not None and int(kp["id"]) != survivor_id:
+                    merged_into[int(kp["id"])] = survivor_id
+
+        front_by_kp = {
+            int(kp["id"]): (kp.get("front_md") or "")[:120]
+            for kp in kps
+            if kp.get("id") is not None
+        }
+        syncs = payload.get("syncs") or []
+        if syncs:
+            for sync_row in syncs:
+                raw_target = sync_row.get("target_id")
+                if raw_target is not None and int(raw_target) != target_id:
+                    continue
+                raw_note = sync_row.get("anki_note_id")
+                if raw_note is None:
+                    continue
+                note_id = int(raw_note)
+                if note_id not in fronts:
+                    continue
+                kp_id = sync_row.get("kp_id")
+                kp_int = int(kp_id) if kp_id is not None else None
+                if survivor_id is not None and kp_int == survivor_id:
+                    continue
+                note_survivor = survivor_id
+                if note_survivor is None and len(kps) == 2:
+                    other = next(
+                        (item for item in kps if item.get("id") != kp_id), None
+                    )
+                    note_survivor = (
+                        int(other["id"])
+                        if other and other.get("id") is not None
+                        else None
+                    )
+                note_actions[note_id] = {
+                    "merge_action_id": row["id"],
+                    "merge_at": row["created_at"],
+                    "source_front": front_by_kp.get(kp_int, "") if kp_int else "",
+                    "survivor_id": note_survivor,
+                }
+            continue
+
+        for kp in kps:
+            if survivor_id is not None and kp.get("id") == survivor_id:
+                continue
+            raw_note = kp.get("anki_note_id")
+            if raw_note is None:
+                continue
+            note_id = int(raw_note)
+            if note_id not in fronts:
+                continue
+            note_survivor = survivor_id
+            if note_survivor is None and len(kps) == 2:
+                other = next((item for item in kps if item is not kp), None)
+                note_survivor = (
+                    int(other["id"])
+                    if other and other.get("id") is not None
+                    else None
+                )
+            note_actions[note_id] = {
+                "merge_action_id": row["id"],
+                "merge_at": row["created_at"],
+                "source_front": (kp.get("front_md") or "")[:120],
+                "survivor_id": note_survivor,
+            }
+
+    def card_info(card_id: int, relation: str, action: dict | None) -> dict:
+        card = conn.execute(
+            "SELECT kp.id, kp.front_md, kp.status, m.path AS module_path "
+            "FROM knowledge_point kp "
+            "LEFT JOIN module m ON m.id = kp.module_id "
+            "WHERE kp.id = ?",
+            (card_id,),
+        ).fetchone()
+        if card is None:
+            return {}
+        info = {
+            "relation": relation,
+            "card_id": card["id"],
+            "card_front": (card["front_md"] or "")[:160],
+            "card_status": card["status"],
+            "module_path": card["module_path"] or "",
+        }
+        if action:
+            info.update(
+                merge_action_id=action["merge_action_id"],
+                merge_at=action["merge_at"],
+                source_front=action["source_front"],
+            )
+        return info
+
+    result: dict[int, dict] = {}
+    for note_id, (front_norm, deck) in fronts.items():
+        action = note_actions.get(note_id)
+        if action:
+            card_id = action["survivor_id"]
+            seen: set[int] = set()
+            while (
+                card_id is not None
+                and card_id in merged_into
+                and card_id not in seen
+            ):
+                seen.add(card_id)
+                card_id = merged_into[card_id]
+            if card_id is not None:
+                info = card_info(card_id, "merge", action)
+                if info:
+                    result[note_id] = info
+                    continue
+            result[note_id] = {
+                "relation": "merge",
+                "merge_action_id": action["merge_action_id"],
+                "merge_at": action["merge_at"],
+                "source_front": action["source_front"],
+            }
+            continue
+
+        if not front_norm:
+            continue
+        group = targets.group_for_deck(conn, target_id, deck)
+        if group is not None:
+            cards = conn.execute(
+                "SELECT id FROM knowledge_point "
+                "WHERE front_norm = ? AND group_id = ? AND status != 'archived' LIMIT 2",
+                (front_norm, group["id"]),
+            ).fetchall()
+        else:
+            cards = conn.execute(
+                "SELECT id FROM knowledge_point "
+                "WHERE front_norm = ? AND status != 'archived' LIMIT 2",
+                (front_norm,),
+            ).fetchall()
+        if len(cards) == 1:
+            info = card_info(cards[0]["id"], "front", None)
+            if info:
+                result[note_id] = info
+
+    return result
+
+
 def audit_target(
     target_id: int, model_name: str, guard: bool, progress: Progress | None = None
 ) -> dict:
@@ -2119,7 +2301,7 @@ def audit_target(
         if target is None:
             raise LookupError("同步目标不存在")
         scopes = targets.scope_paths(conn, target_id)
-        decks = set(scopes)
+        decks = {_deck_name(path) for path in scopes if path}
         decks.update(
             row["pushed_deck"]
             for row in conn.execute(
@@ -2128,22 +2310,28 @@ def audit_target(
                 (target_id,),
             )
         )
-        db_notes = {
-            int(row["anki_note_id"]): dict(row)
-            for row in conn.execute(
-                """
-                SELECT s.kp_id AS id, s.anki_note_id, kp.front_md, kp.status,
-                       m.path AS module_path
-                FROM anki_sync s
-                JOIN knowledge_point kp ON kp.id = s.kp_id
-                LEFT JOIN module m ON m.id = kp.module_id
-                WHERE s.target_id = ? AND s.anki_note_id IS NOT NULL
-                """,
-                (target_id,),
-            )
-        }
+        known_note_ids: set[int] = set()
+        db_notes: dict[int, dict] = {}
+        for row in conn.execute(
+            """
+            SELECT s.kp_id AS id, s.anki_note_id, s.detached,
+                   kp.front_md, kp.status, m.path AS module_path
+            FROM anki_sync s
+            JOIN knowledge_point kp ON kp.id = s.kp_id
+            LEFT JOIN module m ON m.id = kp.module_id
+            WHERE s.target_id = ? AND s.anki_note_id IS NOT NULL
+            """,
+            (target_id,),
+        ):
+            note_id = int(row["anki_note_id"])
+            known_note_ids.add(note_id)
+            if not row["detached"] and row["status"] != "archived":
+                db_notes[note_id] = dict(row)
+
     client = targets.client_for(target, guard)
-    client.ensure_model(model_name)
+    _notify(progress, "校验目标", 0, 1)
+    client.validate(model_name)
+    _notify(progress, "校验目标", 1, 1)
 
     errors: list[str] = []
     note_decks: dict[int, str] = {}
@@ -2160,30 +2348,78 @@ def audit_target(
         _notify(progress, "扫描牌组", index, len(ordered_decks))
 
     infos = _fetch_notes(client, set(note_decks), progress, phase="读取笔记")
+    orphan_ids = [
+        note_id
+        for note_id in sorted(infos, reverse=True)
+        if note_id not in known_note_ids
+        and infos[note_id].get("modelName") == model_name
+    ]
+    actual_decks = (
+        _note_decks(client, {note_id: infos[note_id] for note_id in orphan_ids})
+        if orphan_ids
+        else {}
+    )
+
     orphans = []
-    for note_id in sorted(infos, reverse=True):
+    orphan_fronts: dict[int, tuple[str, str]] = {}
+    for note_id in orphan_ids:
         info = infos[note_id]
-        if note_id in db_notes or info.get("modelName") != model_name:
-            continue
-        fronts = info.get("fields") or {}
+        front_md = _target_field_markdown(info, "Front")
+        back_md = _target_field_markdown(info, "Back")
+        deck = actual_decks.get(note_id) or note_decks.get(note_id, "")
+        orphan_fronts[note_id] = (normalize_front(front_md), deck)
         orphans.append(
             {
                 "note_id": note_id,
-                "deck": note_decks.get(note_id, ""),
+                "deck": deck,
                 "model": info["modelName"],
-                "front": _plain_text(
-                    anki_to_markdown((fronts.get("Front") or {}).get("value", ""))
-                )[:120],
-                "back": _plain_text(
-                    anki_to_markdown((fronts.get("Back") or {}).get("value", ""))
-                )[:120],
+                "front": _plain_text(front_md)[:120],
+                "back": _plain_text(back_md)[:120],
             }
         )
 
-    missing = []
-    for note_id, row in db_notes.items():
-        if note_id in infos:
+    if orphans:
+        with closing(connect()) as conn:
+            relations = _orphan_relations(conn, target_id, orphan_fronts)
+        for item in orphans:
+            item.update(relations.get(item["note_id"], {}))
+    merged_total = sum(1 for item in orphans if item.get("relation") == "merge")
+
+    present = {
+        note_id
+        for note_id, info in infos.items()
+        if info and info.get("modelName")
+    }
+    missing_candidates = sorted(
+        note_id for note_id in db_notes if note_id not in present
+    )
+    verified_missing: set[int] = set()
+    for offset in range(0, len(missing_candidates), 500):
+        chunk = missing_candidates[offset : offset + 500]
+        try:
+            extra = client.call("notesInfo", notes=chunk) or []
+        except AnkiError as exc:
+            errors.append(f"核对关联失败: {exc}")
             continue
+        chunk_present = {
+            int(info["noteId"])
+            for info in extra
+            if info and info.get("noteId") and info.get("modelName")
+        }
+        present.update(chunk_present)
+        verified_missing.update(
+            note_id for note_id in chunk if note_id not in chunk_present
+        )
+        _notify(
+            progress,
+            "核对关联",
+            min(offset + 500, len(missing_candidates)),
+            len(missing_candidates),
+        )
+
+    missing = []
+    for note_id in sorted(verified_missing):
+        row = db_notes[note_id]
         missing.append(
             {
                 "kp_id": row["id"],
@@ -2202,7 +2438,7 @@ def audit_target(
         "scanned_notes": len(infos),
         "system_notes": len(db_notes),
         "orphan_total": len(orphans),
-        "merged_total": 0,
+        "merged_total": merged_total,
         "missing_total": len(missing),
         "orphans": orphans[:AUDIT_LIMIT],
         "missing": missing[:AUDIT_LIMIT],

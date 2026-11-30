@@ -14,7 +14,10 @@ const targetList = document.getElementById("target-list");
 const targetForm = document.getElementById("target-form");
 const groupMatrix = document.getElementById("group-matrix");
 const matrixHint = document.getElementById("matrix-hint");
+const auditProgress = document.getElementById("audit-progress");
+const auditAlert = document.getElementById("audit-alert");
 const auditResult = document.getElementById("audit-result");
+let lastAuditTargetId = null;
 const jobButtons = [
   document.getElementById("anki-takeover"),
   document.getElementById("anki-push"),
@@ -225,8 +228,7 @@ function renderAnkiStatus(data) {
 
   const running = data.running_job;
   if (running && !busy) {
-    ankiProgress.hidden = false;
-    document.getElementById("anki-phase").textContent = running.phase || "运行中";
+    renderProgress(running, running.action);
   }
 }
 
@@ -617,15 +619,18 @@ document.getElementById("matrix-save").addEventListener("click", async () => {
   }
 });
 
-function renderProgress(job) {
-  ankiProgress.hidden = false;
-  document.getElementById("anki-phase").textContent = job.phase || "运行中";
+function renderProgress(job, action = job?.action) {
+  const isAudit = action === "audit";
+  const box = isAudit ? auditProgress : ankiProgress;
+  const prefix = isAudit ? "audit" : "anki";
+  box.hidden = false;
+  document.getElementById(`${prefix}-phase`).textContent = job.phase || "运行中";
   const total = job.total || 0;
   const done = job.processed || 0;
-  document.getElementById("anki-count").textContent = total
+  document.getElementById(`${prefix}-count`).textContent = total
     ? `${done} / ${total}`
     : "";
-  document.getElementById("anki-fill").style.width = total
+  document.getElementById(`${prefix}-fill`).style.width = total
     ? `${Math.min(100, Math.round((done / total) * 100))}%`
     : "0%";
 }
@@ -696,22 +701,24 @@ function auditSection(title, total, shown) {
   return section;
 }
 
-async function deleteAuditNotes(noteIds) {
-  if (noteIds.length === 0) return;
+async function deleteAuditNotes(noteIds, targetId, triggerButton = null) {
+  if (noteIds.length === 0 || targetId == null) return;
   const ok = window.confirm(
     `将永久删除 ${noteIds.length} 条 Anki note，删除后无法恢复。确认继续？`,
   );
   if (!ok) return;
 
+  if (triggerButton) triggerButton.disabled = true;
   try {
     await fetchJSON("/api/anki/notes/delete", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ note_ids: noteIds }),
+      body: JSON.stringify({ target_id: targetId, note_ids: noteIds }),
     });
     showToast(`已删除 ${noteIds.length} 条 note`);
-    startJob("audit", renderAudit);
+    startJob("audit", renderAudit, lastAuditTargetId);
   } catch (error) {
+    if (triggerButton) triggerButton.disabled = false;
     showToast(error.message || "删除失败", true);
   }
 }
@@ -757,7 +764,7 @@ function renderOrphans(result) {
 
   function syncSelection() {
     const selected = boxes.filter((box) => box.checked);
-    deleteButton.disabled = selected.length === 0;
+    deleteButton.disabled = selected.length === 0 || result.target_id == null;
     deleteButton.textContent = selected.length
       ? `删除所选（${selected.length}）`
       : "删除所选";
@@ -826,7 +833,7 @@ function renderOrphans(result) {
     const ids = boxes
       .filter((box) => box.checked)
       .map((box) => Number(box.value));
-    deleteAuditNotes(ids);
+    deleteAuditNotes(ids, result.target_id, deleteButton);
   });
 
   section.append(list);
@@ -883,18 +890,24 @@ function renderMissing(result) {
   return section;
 }
 
-function renderAudit(result) {
-  auditResult.replaceChildren();
-  auditResult.hidden = false;
-  if (!result) return;
+function renderAuditTarget(result, showTitle) {
+  const block = document.createElement("div");
+  block.className = "audit-target";
+
+  if (showTitle || result.target) {
+    const title = document.createElement("h3");
+    title.className = "audit-target-title";
+    title.textContent = result.target || `目标 #${result.target_id ?? "—"}`;
+    block.append(title);
+  }
 
   const summary = document.createElement("p");
   summary.className = "audit-summary";
   summary.textContent =
-    `扫描 ${result.scanned_notes} 条 Anki note · 系统关联 ${result.system_notes} 条 · ` +
-    `未关联 ${result.orphan_total} 条（其中合并遗留 ${result.merged_total || 0} 条）· ` +
-    `失效 ${result.missing_total} 条`;
-  auditResult.append(summary);
+    `扫描 ${result.scanned_notes ?? 0} 条 Anki note · 系统关联 ${result.system_notes ?? 0} 条 · ` +
+    `未关联 ${result.orphan_total ?? 0} 条（其中合并遗留 ${result.merged_total || 0} 条）· ` +
+    `失效 ${result.missing_total ?? 0} 条`;
+  block.append(summary);
 
   const decks = result.decks || [];
   const scope = document.createElement("p");
@@ -902,10 +915,10 @@ function renderAudit(result) {
   const deckText = decks.length
     ? `${decks.slice(0, 4).join("、")}${decks.length > 4 ? ` 等 ${decks.length} 个牌组` : ""}`
     : "未配置模块牌组";
-  scope.textContent = `范围：${deckText} · 模型 ${result.model}`;
-  auditResult.append(scope);
+  scope.textContent = `范围：${deckText} · 模型 ${result.model || "—"}`;
+  block.append(scope);
 
-  auditResult.append(renderOrphans(result), renderMissing(result));
+  block.append(renderOrphans(result), renderMissing(result));
 
   const errors = result.errors || [];
   if (errors.length) {
@@ -921,7 +934,27 @@ function renderAudit(result) {
       list.append(li);
     }
     detail.append(head, list);
-    auditResult.append(detail);
+    block.append(detail);
+  }
+  return block;
+}
+
+function renderAudit(result) {
+  auditResult.replaceChildren();
+  auditResult.hidden = false;
+  if (!result) return;
+
+  const items = Array.isArray(result.targets) ? result.targets : [result];
+  if (items.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "没有启用的同步目标。";
+    auditResult.append(empty);
+    return;
+  }
+
+  for (const item of items) {
+    auditResult.append(renderAuditTarget(item, items.length > 1));
   }
 }
 
@@ -1202,7 +1235,7 @@ async function loadConflicts() {
   }
 }
 
-function pollJob(jobId) {
+function pollJob(jobId, action) {
   return new Promise((resolve, reject) => {
     const timer = setInterval(async () => {
       try {
@@ -1214,7 +1247,7 @@ function pollJob(jobId) {
           clearInterval(timer);
           reject(new Error(job.error || "任务失败"));
         } else {
-          renderProgress(job);
+          renderProgress(job, action);
         }
       } catch (error) {
         clearInterval(timer);
@@ -1224,29 +1257,51 @@ function pollJob(jobId) {
   });
 }
 
+function resultHasErrors(result) {
+  if (!result) return false;
+  const items = Array.isArray(result.targets) ? result.targets : [result];
+  return items.some((item) => (item?.errors || []).length > 0);
+}
+
 async function startJob(action, render = renderReport, targetId = null) {
   if (busy) return;
+  const isAudit = action === "audit";
   setBusy(true);
-  hideAnkiNotice();
-  if (action === "audit") {
+  if (isAudit) {
+    lastAuditTargetId = targetId;
+    const maintenancePanel = document.getElementById("tab-maintenance");
+    if (maintenancePanel?.hidden) {
+      activateSettingsTab("maintenance");
+      history.replaceState(null, "", "#maintenance");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    auditAlert.hidden = true;
+    auditAlert.textContent = "";
     auditResult.hidden = true;
     auditResult.replaceChildren();
+  } else {
+    hideAnkiNotice();
   }
-  renderProgress({ phase: "排队中", processed: 0, total: 0 });
+  renderProgress({ phase: "排队中", processed: 0, total: 0 }, action);
 
   try {
     const query = targetId ? `?target_id=${targetId}` : "";
     const { job_id } = await fetchJSON(`/api/anki/${action}${query}`, {
       method: "POST",
     });
-    const job = await pollJob(job_id);
-    ankiProgress.hidden = true;
+    const job = await pollJob(job_id, action);
+    (isAudit ? auditProgress : ankiProgress).hidden = true;
     render(job.result);
-    showToast("任务完成");
+    if (isAudit && resultHasErrors(job.result)) {
+      showToast("体检完成（存在错误）", true);
+    } else {
+      showToast("任务完成");
+    }
   } catch (error) {
-    ankiProgress.hidden = true;
-    ankiAlert.hidden = false;
-    ankiAlert.textContent = error.message;
+    (isAudit ? auditProgress : ankiProgress).hidden = true;
+    const alertBox = isAudit ? auditAlert : ankiAlert;
+    alertBox.hidden = false;
+    alertBox.textContent = error.message;
     showToast(error.message || "任务失败", true);
   } finally {
     setBusy(false);

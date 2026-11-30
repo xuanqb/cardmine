@@ -3978,6 +3978,18 @@ button.mention-locate {
   margin-top: 14px;
 }
 
+.audit-target + .audit-target {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.audit-target-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .audit-summary {
   margin: 0 0 6px;
   font-size: 13px;

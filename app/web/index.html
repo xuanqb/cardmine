@@ -380,6 +380,16 @@
               <div class="sync-actions">
                 <button type="button" class="ghost" id="anki-audit">开始体检</button>
               </div>
+              <div class="progress-wrap" id="audit-progress" hidden>
+                <div class="progress-head">
+                  <span id="audit-phase">—</span>
+                  <span id="audit-count"></span>
+                </div>
+                <div class="progress-bar">
+                  <div class="progress-fill" id="audit-fill"></div>
+                </div>
+              </div>
+              <div class="alert" id="audit-alert" hidden></div>
               <div class="audit-result" id="audit-result" hidden></div>
             </section>
 

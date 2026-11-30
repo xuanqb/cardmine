@@ -66,6 +66,36 @@ def _enabled_target_ids(target_id: int | None) -> list[int]:
     return ids
 
 
+def _failed_action_result(
+    action: str, target_id: int, target_name: str, model: str, exc: Exception
+) -> dict:
+    if action == "audit":
+        return {
+            "target_id": target_id,
+            "target": target_name,
+            "decks": [],
+            "model": model,
+            "scanned_notes": 0,
+            "system_notes": 0,
+            "orphan_total": 0,
+            "merged_total": 0,
+            "missing_total": 0,
+            "orphans": [],
+            "missing": [],
+            "errors": [str(exc)],
+        }
+    return {
+        "target_id": target_id,
+        "target": target_name,
+        "scanned_decks": 0,
+        "scanned_notes": 0,
+        "matched": 0,
+        "unmatched_local": 0,
+        "unmatched_anki": 0,
+        "errors": [str(exc)],
+    }
+
+
 def _run_action(action: str, settings: dict, target_id: int | None, progress):
     model = settings["anki_model"]
     enabled = settings["anki_sync_enabled"]
@@ -84,6 +114,11 @@ def _run_action(action: str, settings: dict, target_id: int | None, progress):
         return results[0] if len(results) == 1 else {"targets": results}
     if action in ("takeover", "audit"):
         ids = _enabled_target_ids(target_id)
+        with closing(connect()) as conn:
+            names = {
+                int(row["id"]): row["name"]
+                for row in targets.list_targets(conn)
+            }
         results = []
         for item in ids:
             try:
@@ -93,13 +128,9 @@ def _run_action(action: str, settings: dict, target_id: int | None, progress):
                     results.append(audit_target(item, model, guard, progress))
             except Exception as exc:  # noqa: BLE001 - 单目标失败不阻塞
                 results.append(
-                    {
-                        "target_id": item,
-                        "target": str(item),
-                        "errors": [str(exc)],
-                        "matched": 0,
-                        "missing_total": 0,
-                    }
+                    _failed_action_result(
+                        action, item, names.get(item, str(item)), model, exc
+                    )
                 )
         return results[0] if len(results) == 1 else {"targets": results}
     return sync_all_targets(

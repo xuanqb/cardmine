@@ -113,6 +113,10 @@ class FakeClient:
     def ensure_model(self, name, timeout=60, source=None):
         self.calls.append(("ensure_model", {"name": name, "source": source}))
 
+    def validate(self, name, timeout=60):
+        self.calls.append(("validate", {"name": name}))
+        return {"version": 6, "model": name, "fields": ["Front", "Back"]}
+
     def sync_web(self):
         self.calls.append(("sync", {}))
 
@@ -163,7 +167,11 @@ class FakeClient:
             query = params.get("query", "")
             if query.startswith('deck:"') and query.endswith('"'):
                 deck = query[6:-1]
-                return sorted(self.deck_notes.get(deck, set()))
+                matched = set()
+                for d, ids in self.deck_notes.items():
+                    if d == deck or d.startswith(deck + "::"):
+                        matched.update(ids)
+                return sorted(matched)
             if query.startswith("tag:"):
                 tag = query[4:]
                 return sorted(
@@ -929,6 +937,133 @@ class _MigrationBase(unittest.TestCase):
                 f"PRAGMA user_version = {number};\nCOMMIT;"
             )
         return conn
+
+
+class AuditTargetTest(SyncTestCase):
+    def test_audit_detects_orphan_relations_and_actual_subdeck(self):
+        survivor = self.make_card("合并保留卡", "保留答案")
+        same_front_card = self.make_card("同正面未绑定", "系统答案")
+
+        client = FakeClient()
+        merged_orphan_note = client.add_note(
+            "被合并旧卡", "旧答案", deck="Backend::Sub", note_id=501
+        )
+        front_orphan_note = client.add_note(
+            "同正面未绑定", "Anki答案", deck="Backend", note_id=502
+        )
+        plain_orphan_note = client.add_note(
+            "纯孤儿卡", "无来源", deck="Backend", note_id=503
+        )
+
+        with closing(db.connect()) as conn, conn:
+            payload = {
+                "action": "merge_cards",
+                "survivor_id": survivor,
+                "kps": [
+                    {"id": survivor, "front_md": "合并保留卡"},
+                    {"id": 9999, "front_md": "被合并旧卡"},
+                ],
+                "syncs": [
+                    {
+                        "kp_id": 9999,
+                        "target_id": self.target_id,
+                        "anki_note_id": merged_orphan_note,
+                    }
+                ],
+            }
+            conn.execute(
+                "INSERT INTO review_action(candidate_id, action, payload, created_at) "
+                "VALUES(NULL, 'merge_cards', ?, '2026-01-01T00:00:00+00:00')",
+                (json.dumps(payload, ensure_ascii=False),),
+            )
+
+        with mock.patch.object(targets, "client_for", return_value=client):
+            result = service.audit_target(self.target_id, "Basic", guard=True)
+
+        self.assertEqual(result["orphan_total"], 3)
+        self.assertEqual(result["merged_total"], 1)
+        self.assertEqual(result["missing_total"], 0)
+        by_id = {item["note_id"]: item for item in result["orphans"]}
+        self.assertEqual(by_id[merged_orphan_note]["deck"], "Backend::Sub")
+        self.assertEqual(by_id[merged_orphan_note]["relation"], "merge")
+        self.assertEqual(by_id[merged_orphan_note]["card_id"], survivor)
+        self.assertEqual(by_id[front_orphan_note]["relation"], "front")
+        self.assertEqual(by_id[front_orphan_note]["card_id"], same_front_card)
+        self.assertNotIn("relation", by_id[plain_orphan_note])
+
+    def test_audit_verifies_moved_notes_and_skips_detached_archived(self):
+        moved_card = self.make_card("移到作用域外", "A1")
+        detached_card = self.make_card("已detach", "A2")
+        archived_card = self.make_card("已归档待清理", "A3", status="archived")
+        deleted_card = self.make_card("Anki已删除", "A4")
+
+        client = FakeClient()
+        moved_note = client.add_note(
+            "移到作用域外", "A1", deck="OtherDeck", note_id=601
+        )
+        detached_note = client.add_note(
+            "已detach", "A2", deck="OtherDeck", note_id=602
+        )
+        archived_note = client.add_note(
+            "已归档待清理", "A3", deck="Backend", note_id=603
+        )
+        self.bind(moved_card, moved_note, "移到作用域外", "A1")
+        self.bind(detached_card, detached_note, "已detach", "A2")
+        self.bind(archived_card, archived_note, "已归档待清理", "A3")
+        self.bind(deleted_card, 604, "Anki已删除", "A4")
+        with closing(db.connect()) as conn, conn:
+            conn.execute(
+                "UPDATE anki_sync SET detached = 1 WHERE kp_id = ? AND target_id = ?",
+                (detached_card, self.target_id),
+            )
+
+        with mock.patch.object(targets, "client_for", return_value=client):
+            result = service.audit_target(self.target_id, "Basic", guard=True)
+
+        self.assertEqual(result["orphan_total"], 0)
+        self.assertEqual(result["missing_total"], 1)
+        self.assertEqual(result["system_notes"], 2)
+        self.assertEqual(result["missing"][0]["kp_id"], deleted_card)
+        self.assertEqual(result["missing"][0]["note_id"], 604)
+
+    def test_audit_api_multi_target_and_failure_shape(self):
+        from cardmine.api import anki as anki_api
+
+        with closing(db.connect()) as conn, conn:
+            second = targets.create_target(
+                conn, "Friend", "http://friend:8765/api", enabled=True
+            )
+            second_id = second["id"]
+
+        client1 = FakeClient()
+        client1.add_note("Q1", "A1", deck="Backend", note_id=701)
+
+        def pick_client(target, guard=True):
+            if int(target["id"]) == self.target_id:
+                return client1
+            raise AnkiError("连接失败")
+
+        with mock.patch.object(targets, "client_for", side_effect=pick_client):
+            payload = anki_api._run_action(
+                "audit",
+                {"anki_model": "Basic", "anki_sync_enabled": False},
+                None,
+                None,
+            )
+
+        self.assertIn("targets", payload)
+        self.assertEqual(len(payload["targets"]), 2)
+        ok_item, err_item = payload["targets"]
+        self.assertEqual(ok_item["target_id"], self.target_id)
+        self.assertEqual(ok_item["orphan_total"], 1)
+        self.assertEqual(err_item["target_id"], second_id)
+        self.assertEqual(err_item["target"], "Friend")
+        self.assertEqual(err_item["scanned_notes"], 0)
+        self.assertEqual(err_item["system_notes"], 0)
+        self.assertEqual(err_item["orphan_total"], 0)
+        self.assertEqual(err_item["merged_total"], 0)
+        self.assertEqual(err_item["missing_total"], 0)
+        self.assertEqual(err_item["errors"], ["连接失败"])
 
 
 class Migration014Test(_MigrationBase):
