@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import review
+from ..anki.service import delete_target_notes
 from ..db import utc_now
 from .settings import load_settings
 
@@ -21,16 +22,31 @@ _ACTIVE = ("queued", "running")
 class ResolveIn(BaseModel):
     action: str
     keep_side: str = "left"
+    delete_unclaimed_notes: bool = True
 
 
 class BatchIn(BaseModel):
     ids: list[int] = Field(min_length=1)
     action: str
     keep_side: str = "left"
+    delete_unclaimed_notes: bool = True
 
 
 class ScanIn(BaseModel):
     mode: str = "verify"
+
+
+def _cleanup_unclaimed_notes(result: dict, enabled: bool) -> dict:
+    result["deleted_notes"] = []
+    result["note_delete_errors"] = []
+    unclaimed = result.get("unclaimed_notes") or []
+    if not enabled or not unclaimed:
+        return result
+    deleted, errors = delete_target_notes(unclaimed)
+    review.mark_deleted_notes(deleted)
+    result["deleted_notes"] = [int(item["note_id"]) for item in deleted]
+    result["note_delete_errors"] = errors
+    return result
 
 
 @router.get("/dup-candidates")
@@ -46,19 +62,21 @@ def list_candidates(
 @router.post("/dup-candidates/{candidate_id}/resolve")
 def resolve_candidate(candidate_id: int, payload: ResolveIn) -> dict:
     try:
-        return review.resolve_candidate(
+        result = review.resolve_candidate(
             candidate_id, payload.action, payload.keep_side
         )
     except review.ReviewError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+    return _cleanup_unclaimed_notes(result, payload.delete_unclaimed_notes)
 
 
 @router.post("/dup-candidates/batch")
 def resolve_batch(payload: BatchIn) -> dict:
     try:
-        return review.resolve_batch(payload.ids, payload.action, payload.keep_side)
+        result = review.resolve_batch(payload.ids, payload.action, payload.keep_side)
     except review.ReviewError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+    return _cleanup_unclaimed_notes(result, payload.delete_unclaimed_notes)
 
 
 def _set(job_id: str, **fields: Any) -> None:

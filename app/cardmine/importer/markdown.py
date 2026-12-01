@@ -10,7 +10,7 @@ from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .. import config, groups
+from .. import aliases, config, groups
 from ..db import connect, utc_now
 from .textfmt import normalize_front, normalize_media_ref
 
@@ -395,6 +395,10 @@ def _import_questions(
                     report.cards_overwritten += 1
                 else:
                     report.cards_skipped += 1
+                continue
+
+            if aliases.find_exact(conn, front_norm, group_id) is not None:
+                report.cards_skipped += 1
                 continue
 
             cursor = conn.execute(

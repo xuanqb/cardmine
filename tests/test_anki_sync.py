@@ -495,6 +495,34 @@ class ImportAndDeleteTest(SyncTestCase):
             self.scalar("SELECT COUNT(*) FROM knowledge_point"), 1
         )
 
+    def test_new_note_matching_merged_alias_is_skipped(self):
+        survivor_id = self.make_card("攻击--web前端常见攻击方式", "merged back")
+        with closing(db.connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO kp_alias"
+                "(owner_kp_id, front_md, front_norm, module_id, group_id, merge_action_id, created_at) "
+                "VALUES(?, ?, ?, ?, ?, 1, '2026-11-30T00:00:00+00:00')",
+                (
+                    survivor_id,
+                    "web前端常见攻击方式",
+                    normalize_front("web前端常见攻击方式"),
+                    self.group_id,
+                    self.group_id,
+                ),
+            )
+
+        client = FakeClient()
+        client.add_note("web前端常见攻击方式", "old back", note_id=58)
+        result = self.run_sync(client)
+        self.assertEqual(result["imported"], 0)
+        self.assertEqual(result["conflicts"], 0)
+        self.assertEqual(
+            self.scalar("SELECT COUNT(*) FROM knowledge_point"), 1
+        )
+        self.assertEqual(
+            self.scalar("SELECT COUNT(*) FROM anki_sync WHERE anki_note_id = 58"), 0
+        )
+
     def test_note_outside_group_is_ignored(self):
         client = FakeClient()
         client.add_note("outside", "back", note_id=57, deck="Other")

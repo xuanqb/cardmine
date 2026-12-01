@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .. import config, groups
+from .. import aliases, config, groups
 from ..db import connect, utc_now
 from .apkg import Package, read_package, write_media_file
 from .textfmt import anki_to_markdown, media_refs, normalize_front
@@ -141,6 +141,8 @@ def _import_package(package: Package, notify: Progress) -> ImportReport:
                     )
                     existing[key] = (kp_id, back_md)
                     report.cards_filled += 1
+            elif aliases.find_exact(conn, front_norm, group_id) is not None:
+                report.cards_skipped += 1
             else:
                 cursor = conn.execute(
                     "INSERT INTO knowledge_point(front_md, back_md, front_norm, module_id, "

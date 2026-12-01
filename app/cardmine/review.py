@@ -345,6 +345,7 @@ def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
     payload = {
         "action": action,
         "candidate": dict(candidate),
+        "survivor_id": survivor_id if action == "merge" else None,
         "kps": kps,
         "mentions": mentions,
         "syncs": syncs,
@@ -365,6 +366,7 @@ def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
         ),
     )
     action_id = cursor.lastrowid
+    unclaimed_notes: list[dict] = []
 
     if action == "merge":
         merged_back = survivor["back_md"] or ""
@@ -380,26 +382,51 @@ def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
             (survivor_id, discarded_id),
         )
 
-        survivor_targets = {
-            int(row["target_id"])
+        survivor_syncs = {
+            int(row["target_id"]): dict(row)
             for row in conn.execute(
-                "SELECT target_id FROM anki_sync WHERE kp_id = ?", (survivor_id,)
+                "SELECT * FROM anki_sync WHERE kp_id = ?", (survivor_id,)
             )
+        }
+        survivor_note_ids = {
+            target_id: int(row["anki_note_id"])
+            for target_id, row in survivor_syncs.items()
+            if row["anki_note_id"] is not None
         }
         for row in conn.execute(
             "SELECT * FROM anki_sync WHERE kp_id = ?", (discarded_id,)
         ).fetchall():
             target_id = int(row["target_id"])
-            if target_id not in survivor_targets:
+            note_id = row["anki_note_id"]
+            if target_id not in survivor_note_ids and note_id is not None:
+                if target_id in survivor_syncs:
+                    conn.execute(
+                        "DELETE FROM anki_sync WHERE kp_id = ? AND target_id = ?",
+                        (survivor_id, target_id),
+                    )
                 conn.execute(
                     "UPDATE anki_sync SET kp_id = ? WHERE kp_id = ? AND target_id = ?",
                     (survivor_id, discarded_id, target_id),
                 )
+                survivor_note_ids[target_id] = int(note_id)
             else:
                 conn.execute(
                     "DELETE FROM anki_sync WHERE kp_id = ? AND target_id = ?",
                     (discarded_id, target_id),
                 )
+                if (
+                    note_id is not None
+                    and survivor_note_ids.get(target_id) != int(note_id)
+                ):
+                    unclaimed_notes.append(
+                        {
+                            "kp_id": discarded_id,
+                            "target_id": target_id,
+                            "note_id": int(note_id),
+                            "front_md": discarded["front_md"],
+                            "action_id": action_id,
+                        }
+                    )
 
         status = survivor["status"]
         if merged_back.strip() and status == "draft":
@@ -446,7 +473,7 @@ def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
                 (now, candidate["id"]),
             )
 
-    return {"action_id": action_id}
+    return {"action_id": action_id, "unclaimed_notes": unclaimed_notes}
 
 
 def resolve_candidate(
@@ -473,17 +500,61 @@ def resolve_batch(
         raise ReviewError("不支持的操作")
     resolved: list[int] = []
     errors: list[dict] = []
+    unclaimed_notes: list[dict] = []
     seen: set[int] = set()
     for candidate_id in candidate_ids:
         if candidate_id in seen:
             continue
         seen.add(candidate_id)
         try:
-            resolve_candidate(candidate_id, action, keep_side)
+            item = resolve_candidate(candidate_id, action, keep_side)
             resolved.append(candidate_id)
+            unclaimed_notes.extend(item.get("unclaimed_notes") or [])
         except ReviewError as exc:
             errors.append({"id": candidate_id, "error": str(exc)})
-    return {"resolved": resolved, "errors": errors}
+    return {
+        "resolved": resolved,
+        "errors": errors,
+        "unclaimed_notes": unclaimed_notes,
+    }
+
+
+def mark_deleted_notes(deleted_items: list[dict]) -> None:
+    """记录已在 Anki 删除的 note，撤销合并时改为重置待推送而不是恢复旧 note_id。"""
+    by_action: dict[int, list[list[int]]] = {}
+    for item in deleted_items:
+        action_id = item.get("action_id")
+        if action_id is None:
+            continue
+        by_action.setdefault(int(action_id), []).append(
+            [int(item["target_id"]), int(item["note_id"])]
+        )
+    if not by_action:
+        return
+    with closing(connect()) as conn, conn:
+        for action_id, pairs in by_action.items():
+            row = conn.execute(
+                "SELECT payload FROM review_action WHERE id = ?", (action_id,)
+            ).fetchone()
+            if row is None:
+                continue
+            try:
+                payload = json.loads(row["payload"])
+            except (TypeError, json.JSONDecodeError):
+                continue
+            existing = payload.get("deleted_notes") or []
+            merged = {
+                (int(pair[0]), int(pair[1]))
+                for pair in [*existing, *pairs]
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+            }
+            payload["deleted_notes"] = [
+                [target_id, note_id] for target_id, note_id in sorted(merged)
+            ]
+            conn.execute(
+                "UPDATE review_action SET payload = ? WHERE id = ?",
+                (json.dumps(payload, ensure_ascii=False), action_id),
+            )
 
 
 def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
@@ -748,12 +819,28 @@ def undo_action(action_id: int) -> dict:
                 "DELETE FROM dup_exclusion WHERE action_id = ?", (action_id,)
             )
 
+        deleted_notes = {
+            (int(pair[0]), int(pair[1]))
+            for pair in (payload.get("deleted_notes") or [])
+            if isinstance(pair, (list, tuple)) and len(pair) == 2
+        }
         for snapshot in payload.get("kps") or []:
             _restore(conn, "knowledge_point", snapshot, "id")
         for snapshot in payload.get("mentions") or []:
             _restore(conn, "mention", snapshot, "id")
         for snapshot in payload.get("syncs") or []:
-            _restore_sync(conn, snapshot)
+            restored = dict(snapshot)
+            note_id = restored.get("anki_note_id")
+            if (
+                note_id is not None
+                and (int(restored["target_id"]), int(note_id)) in deleted_notes
+            ):
+                restored["anki_note_id"] = None
+                restored["pushed_hash"] = None
+                restored["pushed_front_hash"] = None
+                restored["pushed_back_hash"] = None
+                restored["force_push"] = 1
+            _restore_sync(conn, restored)
         for snapshot in payload.get("candidates") or []:
             _restore(conn, "dup_candidate", snapshot, "id")
 

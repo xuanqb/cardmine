@@ -360,7 +360,7 @@ async function resolveOne(candidateId, action) {
   busy = true;
   updateBatchButtons();
   try {
-    await fetchJSON(`/api/dup-candidates/${candidateId}/resolve`, {
+    const result = await fetchJSON(`/api/dup-candidates/${candidateId}/resolve`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -370,7 +370,16 @@ async function resolveOne(candidateId, action) {
     });
     selected.delete(candidateId);
     keepSide.delete(candidateId);
-    showToast(`已${ACTION_LABEL[action] || "处理"}`);
+    const label = ACTION_LABEL[action] || "处理";
+    const deletedCount = (result.deleted_notes || []).length;
+    const noteErrors = result.note_delete_errors || [];
+    if (noteErrors.length) {
+      showToast(`已${label}，但 Anki 重复笔记删除失败：${noteErrors[0]}`, true);
+    } else if (deletedCount) {
+      showToast(`已${label}（已清理 ${deletedCount} 条 Anki 重复笔记）`);
+    } else {
+      showToast(`已${label}`);
+    }
     actionState.page = 1;
     await Promise.all([loadCandidates(), loadActions()]);
   } catch (error) {
@@ -394,10 +403,13 @@ async function resolveBatch(action) {
     });
     selected.clear();
     const errors = result.errors || [];
-    const message = `已处理 ${result.resolved.length} 条${
-      errors.length ? `，失败 ${errors.length} 条：${errors[0].error}` : ""
-    }`;
-    showToast(message, errors.length > 0);
+    const deletedCount = (result.deleted_notes || []).length;
+    const noteErrors = result.note_delete_errors || [];
+    const parts = [`已处理 ${result.resolved.length} 条`];
+    if (deletedCount) parts.push(`清理 ${deletedCount} 条 Anki 重复笔记`);
+    if (errors.length) parts.push(`失败 ${errors.length} 条：${errors[0].error}`);
+    if (noteErrors.length) parts.push(`Anki 删除失败：${noteErrors[0]}`);
+    showToast(parts.join("，"), errors.length > 0 || noteErrors.length > 0);
     actionState.page = 1;
     await Promise.all([loadCandidates(), loadActions()]);
   } catch (error) {

@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Callable
 
-from .. import config, groups
+from .. import aliases, config, groups
 from ..db import connect, utc_now
 from ..export import local_media_refs
 from ..importer.textfmt import (
@@ -1378,6 +1378,9 @@ def _import_note(
     ).fetchone()
 
     if existing is None:
+        if aliases.find_exact(conn, norm, int(group["id"])) is not None:
+            result["skipped"] = 1
+            return result
         now = utc_now()
         cursor = conn.execute(
             "INSERT INTO knowledge_point"
@@ -2727,3 +2730,52 @@ def summary(target_items: list[dict] | None = None) -> dict:
         "failures": failures,
         "targets": target_items,
     }
+
+
+def delete_target_notes(
+    unclaimed_notes: list[dict],
+    survivor_note_ids: dict[int, int] | None = None,
+) -> tuple[list[dict], list[str]]:
+    """按同步目标批量删除不再被存活卡认领的 Anki note，失败时仅记录错误不阻断合并。"""
+    if not unclaimed_notes:
+        return [], []
+
+    survivor_notes = survivor_note_ids or {}
+    grouped: dict[int, list[dict]] = {}
+    for item in unclaimed_notes:
+        target_id = int(item["target_id"])
+        note_id = int(item["note_id"])
+        if survivor_notes.get(target_id) == note_id:
+            continue
+        bucket = grouped.setdefault(target_id, [])
+        if any(int(existing["note_id"]) == note_id for existing in bucket):
+            continue
+        bucket.append({**item, "target_id": target_id, "note_id": note_id})
+
+    if not grouped:
+        return [], []
+
+    with closing(connect()) as conn:
+        target_map = {
+            target_id: targets.get_target(conn, target_id)
+            for target_id in grouped
+        }
+
+    deleted: list[dict] = []
+    errors: list[str] = []
+    for target_id, entries in grouped.items():
+        target = target_map.get(target_id)
+        note_ids = [int(entry["note_id"]) for entry in entries]
+        if target is None:
+            errors.append(f"同步目标 {target_id} 不存在")
+            continue
+        client = AnkiClient(target["base_url"])
+        try:
+            client.call("deleteNotes", timeout=15, notes=note_ids)
+        except (AnkiError, OSError, ValueError) as exc:
+            joined = ", ".join(str(note_id) for note_id in note_ids)
+            errors.append(f"目标 {target['name']} note {joined}: {exc}")
+            continue
+        deleted.extend(entries)
+
+    return deleted, errors

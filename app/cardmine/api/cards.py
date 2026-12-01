@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import aliases, groups, review
-from ..anki.client import AnkiClient, AnkiError
+from ..anki.service import delete_target_notes
 from ..collect.merge import drop_vectors
 from ..db import connect, utc_now
 from ..importer.textfmt import normalize_front
@@ -478,24 +478,6 @@ class CardMerge(BaseModel):
     delete_unclaimed_notes: bool = False
 
 
-def _delete_notes(target_id: int, note_ids: list[int]) -> tuple[list[int], list[str]]:
-    if not note_ids:
-        return [], []
-    with closing(connect()) as conn:
-        target = conn.execute(
-            "SELECT * FROM anki_target WHERE id = ?", (target_id,)
-        ).fetchone()
-    if target is None:
-        return [], [f"同步目标 {target_id} 不存在"]
-    client = AnkiClient(target["base_url"])
-    try:
-        client.call("deleteNotes", timeout=15, notes=note_ids)
-    except AnkiError as exc:
-        joined = ", ".join(str(item) for item in note_ids)
-        return [], [f"目标 {target['name']} note {joined}: {exc}"]
-    return note_ids, []
-
-
 @router.post("/cards/merge")
 def merge_cards(payload: CardMerge) -> dict:
     try:
@@ -506,18 +488,14 @@ def merge_cards(payload: CardMerge) -> dict:
     result["deleted_notes"] = []
     result["note_delete_errors"] = []
     if payload.delete_unclaimed_notes and result["unclaimed_notes"]:
-        survivor_notes = result.get("survivor_note_ids", {})
-        by_target: dict[int, list[int]] = {}
-        for item in result["unclaimed_notes"]:
-            target_id = int(item["target_id"])
-            note_id = int(item["note_id"])
-            if survivor_notes.get(target_id) == note_id:
-                continue
-            by_target.setdefault(target_id, []).append(note_id)
-        for target_id, note_ids in by_target.items():
-            deleted, errors = _delete_notes(target_id, note_ids)
-            result["deleted_notes"].extend(deleted)
-            result["note_delete_errors"].extend(errors)
+        deleted, errors = delete_target_notes(
+            result["unclaimed_notes"], result.get("survivor_note_ids")
+        )
+        review.mark_deleted_notes(
+            [{**item, "action_id": result["action_id"]} for item in deleted]
+        )
+        result["deleted_notes"] = [int(item["note_id"]) for item in deleted]
+        result["note_delete_errors"] = errors
 
     with closing(connect()) as conn:
         result["card"] = _fetch_detail(conn, payload.survivor_id)
