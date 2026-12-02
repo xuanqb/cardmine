@@ -1138,7 +1138,7 @@ class Migration014Test(_MigrationBase):
 
         with closing(db.connect()) as check:
             self.assertEqual(
-                check.execute("PRAGMA user_version").fetchone()[0], 14
+                check.execute("PRAGMA user_version").fetchone()[0], 15
             )
             target = check.execute("SELECT * FROM anki_target").fetchall()
             self.assertEqual(len(target), 1)
@@ -1190,7 +1190,7 @@ class Migration014Test(_MigrationBase):
         db.init_db()
         with closing(db.connect()) as conn:
             self.assertEqual(
-                conn.execute("PRAGMA user_version").fetchone()[0], 14
+                conn.execute("PRAGMA user_version").fetchone()[0], 15
             )
             self.assertEqual(
                 conn.execute("SELECT COUNT(*) FROM anki_target").fetchone()[0], 1

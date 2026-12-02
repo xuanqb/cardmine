@@ -42,6 +42,7 @@ def _cosine(left, right) -> float:
 def drop_vectors(conn, kp_id: int) -> None:
     """删除单卡向量，正面变更后由下次 backfill 按新文本重算。"""
     conn.execute("DELETE FROM kp_embedding WHERE kp_id = ?", (kp_id,))
+    conn.execute("DELETE FROM kp_embedding_meta WHERE kp_id = ?", (kp_id,))
     exists = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name = 'vec_kp'"
     ).fetchone()
@@ -99,7 +100,13 @@ class VectorStore:
         self.conn.execute("DELETE FROM kp_embedding WHERE dim != ?", (self.dim,))
         self.conn.commit()
 
-    def store(self, kp_id: int, vector: list[float]) -> None:
+    def store(self, kp_id: int, vector: list[float], front_norm: str = "") -> None:
+        if front_norm:
+            self.conn.execute(
+                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?) "
+                "ON CONFLICT(kp_id) DO UPDATE SET front_norm = excluded.front_norm",
+                (kp_id, front_norm),
+            )
         if self.kind == "vec":
             self.conn.execute("DELETE FROM vec_kp WHERE kp_id = ?", (kp_id,))
             self.conn.execute(
@@ -115,17 +122,22 @@ class VectorStore:
         )
 
     def missing(self, limit: int) -> list:
+        """缺向量或向量与当前正面不匹配的卡片（id 复用、正面被外部改写等）。"""
         if self.kind == "vec":
             return self.conn.execute(
-                "SELECT kp.id, kp.front_md FROM knowledge_point kp "
+                "SELECT kp.id, kp.front_md, kp.front_norm FROM knowledge_point kp "
                 "LEFT JOIN vec_kp v ON v.kp_id = kp.id "
-                "WHERE v.kp_id IS NULL LIMIT ?",
+                "LEFT JOIN kp_embedding_meta m ON m.kp_id = kp.id "
+                "WHERE v.kp_id IS NULL OR m.front_norm IS NULL "
+                "OR m.front_norm != kp.front_norm LIMIT ?",
                 (limit,),
             ).fetchall()
         return self.conn.execute(
-            "SELECT kp.id, kp.front_md FROM knowledge_point kp "
+            "SELECT kp.id, kp.front_md, kp.front_norm FROM knowledge_point kp "
             "LEFT JOIN kp_embedding e ON e.kp_id = kp.id AND e.dim = ? "
-            "WHERE e.kp_id IS NULL LIMIT ?",
+            "LEFT JOIN kp_embedding_meta m ON m.kp_id = kp.id "
+            "WHERE e.kp_id IS NULL OR m.front_norm IS NULL "
+            "OR m.front_norm != kp.front_norm LIMIT ?",
             (self.dim, limit),
         ).fetchall()
 
@@ -180,7 +192,7 @@ def backfill_embeddings(
             break
         vectors = client.embed([row["front_md"][:2000] for row in rows])
         for row, vector in zip(rows, vectors):
-            store.store(row["id"], vector)
+            store.store(row["id"], vector, row["front_norm"])
         conn.commit()
         total += len(rows)
     return total
@@ -449,8 +461,11 @@ class Merger:
 
         if self.store is not None and vector:
             try:
-                self.store.store(kp_id, vector)
+                self.store.store(kp_id, vector, norm)
             except sqlite3.Error as exc:
                 self.store = None
                 self.vector_error = str(exc)
+        else:
+            # 卡片 id 可能来自已删除卡片的 rowid 复用，先清掉残留向量避免张冠李戴
+            drop_vectors(self.conn, kp_id)
         return kp_id, created

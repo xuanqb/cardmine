@@ -252,12 +252,24 @@ class SamePostFlagTest(unittest.TestCase):
                 (k1, dim, pack(basis(0))),
             )
             conn.execute(
+                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
+                (k1, "G1卡A"),
+            )
+            conn.execute(
                 "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
                 (k2, dim, pack(basis(1, primary=0.96))),
             )
             conn.execute(
+                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
+                (k2, "G1卡B"),
+            )
+            conn.execute(
                 "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
                 (k3, dim, pack(basis(63))),
+            )
+            conn.execute(
+                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
+                (k3, "G1卡C"),
             )
             conn.execute(
                 "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
@@ -284,6 +296,10 @@ class SamePostFlagTest(unittest.TestCase):
                 conn.execute(
                     "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
                     (kid, dim, pack(basis(idx + 2, primary=0.97))),
+                )
+                conn.execute(
+                    "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
+                    (kid, f"G2卡{idx}"),
                 )
 
         settings = {

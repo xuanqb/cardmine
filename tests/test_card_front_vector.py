@@ -45,6 +45,10 @@ class FrontVectorTest(unittest.TestCase):
                 "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, 4, ?)",
                 (self.kp_id, struct.pack("4f", 0.1, 0.2, 0.3, 0.4)),
             )
+            conn.execute(
+                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
+                (self.kp_id, "原正面"),
+            )
 
     def _restore_config(self):
         (
@@ -61,9 +65,17 @@ class FrontVectorTest(unittest.TestCase):
                 (self.kp_id,),
             ).fetchone()["value"]
 
+    def _meta_rows(self) -> int:
+        with closing(db.connect()) as conn:
+            return conn.execute(
+                "SELECT COUNT(*) AS value FROM kp_embedding_meta WHERE kp_id = ?",
+                (self.kp_id,),
+            ).fetchone()["value"]
+
     def test_front_change_drops_vectors(self):
         update_card(self.kp_id, CardUpdate(front_md="新正面"))
         self.assertEqual(self._embedding_rows(), 0)
+        self.assertEqual(self._meta_rows(), 0)
         with closing(db.connect()) as conn:
             row = conn.execute(
                 "SELECT front_md, front_norm FROM knowledge_point WHERE id = ?",
@@ -79,6 +91,24 @@ class FrontVectorTest(unittest.TestCase):
     def test_unchanged_front_keeps_vectors(self):
         update_card(self.kp_id, CardUpdate(front_md="原正面 ", back_md="新背面"))
         self.assertEqual(self._embedding_rows(), 1)
+
+    def test_missing_reports_vector_with_other_front(self):
+        from cardmine.collect.merge import VectorStore
+
+        with closing(db.connect()) as conn, conn:
+            conn.execute(
+                "UPDATE kp_embedding_meta SET front_norm = ? WHERE kp_id = ?",
+                ("别的正面", self.kp_id),
+            )
+            ids = [row["id"] for row in VectorStore(conn, 4).missing(10)]
+        self.assertIn(self.kp_id, ids)
+
+    def test_missing_skips_vector_with_matching_front(self):
+        from cardmine.collect.merge import VectorStore
+
+        with closing(db.connect()) as conn:
+            ids = [row["id"] for row in VectorStore(conn, 4).missing(10)]
+        self.assertNotIn(self.kp_id, ids)
 
 
 if __name__ == "__main__":

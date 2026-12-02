@@ -1160,6 +1160,9 @@ def _merge_existing(
             "WHERE id = ?",
             (target_front, normalize_front(target_front), utc_now(), kp_id),
         )
+        from ..collect.merge import drop_vectors  # 避免与 collect 包循环导入
+
+        drop_vectors(conn, kp_id)
         front = target_front
         system_front_hash = target_front_hash
         applied_front = True
@@ -2562,6 +2565,9 @@ def resolve_conflict(conflict_id: int, choice: str) -> dict:
                 "updated_at = ? WHERE id = ?",
                 (front, back, norm, status, module_id, utc_now(), card["id"]),
             )
+            from ..collect.merge import drop_vectors  # 避免与 collect 包循环导入
+
+            drop_vectors(conn, card["id"])
 
         conn.execute(
             "UPDATE sync_conflict SET status = 'resolved', resolution = ?, "
@@ -2594,6 +2600,9 @@ def undo_conflict(conflict_id: int) -> dict:
                 conflict["kp_id"],
             ),
         )
+        from ..collect.merge import drop_vectors  # 避免与 collect 包循环导入
+
+        drop_vectors(conn, conflict["kp_id"])
         conn.execute(
             "UPDATE sync_conflict SET status = 'pending', resolution = NULL, "
             "resolved_at = NULL, note = ? WHERE id = ?",

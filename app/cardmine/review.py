@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from . import aliases
 from .ai import AIClient, AIError
-from .collect.merge import Merger, _verify_same
+from .collect.merge import Merger, _verify_same, drop_vectors
 from .db import connect, utc_now
 
 try:
@@ -443,6 +443,7 @@ def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
             (survivor_id,),
         )
         aliases.record_merge(conn, action_id, survivor_id, [discarded])
+        drop_vectors(conn, discarded_id)
         conn.execute("DELETE FROM knowledge_point WHERE id = ?", (discarded_id,))
 
     elif action == "keep":
@@ -464,6 +465,7 @@ def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
             ).fetchone()["value"]
             empty_draft = not (right["back_md"] or "").strip()
             if remaining == 0 and empty_draft:
+                drop_vectors(conn, right_id)
                 conn.execute("DELETE FROM knowledge_point WHERE id = ?", (right_id,))
         if conn.execute(
             "SELECT 1 FROM dup_candidate WHERE id = ?", (candidate["id"],)
@@ -724,6 +726,8 @@ def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
             (merged_back, now, survivor_id),
         )
         aliases.record_merge(conn, action_id, survivor_id, source_rows)
+        for source_id in sources:
+            drop_vectors(conn, source_id)
         conn.execute(
             f"DELETE FROM knowledge_point WHERE id IN ({source_placeholders})",
             tuple(sources),
