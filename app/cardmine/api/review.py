@@ -22,6 +22,7 @@ _ACTIVE = ("queued", "running")
 class ResolveIn(BaseModel):
     action: str
     keep_side: str = "left"
+    back_mode: str = "merge"
     delete_unclaimed_notes: bool = True
 
 
@@ -63,7 +64,7 @@ def list_candidates(
 def resolve_candidate(candidate_id: int, payload: ResolveIn) -> dict:
     try:
         result = review.resolve_candidate(
-            candidate_id, payload.action, payload.keep_side
+            candidate_id, payload.action, payload.keep_side, payload.back_mode
         )
     except review.ReviewError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc

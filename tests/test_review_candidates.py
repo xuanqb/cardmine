@@ -344,6 +344,43 @@ class SamePostFlagTest(unittest.TestCase):
         finally:
             review.np = saved_np
 
+    def test_merge_concatenates_backs_by_default(self):
+        cand_id, kps = self._seed_back_pair()
+        review.resolve_candidate(cand_id, "merge", keep_side="left")
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT back_md FROM knowledge_point WHERE id = ?", (kps["左卡"],)
+            ).fetchone()
+        self.assertEqual(row["back_md"], "左侧答案\n\n---\n\n右侧答案")
+
+    def test_merge_keeps_back_of_chosen_side_only(self):
+        cand_id, kps = self._seed_back_pair()
+        review.resolve_candidate(cand_id, "merge", keep_side="left", back_mode="right")
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT back_md FROM knowledge_point WHERE id = ?", (kps["左卡"],)
+            ).fetchone()
+            discarded = conn.execute(
+                "SELECT 1 FROM knowledge_point WHERE id = ?", (kps["右卡"],)
+            ).fetchone()
+        self.assertEqual(row["back_md"], "右侧答案")
+        self.assertIsNone(discarded)
+
+    def _seed_back_pair(self):
+        with closing(db.connect()) as conn, conn:
+            kps = self._seed(conn, "背面取舍", ["左卡", "右卡"])
+            for question, back in (("左卡", "左侧答案"), ("右卡", "右侧答案")):
+                conn.execute(
+                    "UPDATE knowledge_point SET back_md = ? WHERE id = ?",
+                    (back, kps[question]),
+                )
+            cand_id = conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, created_at) "
+                "VALUES(?, ?, 0.9, ?)",
+                (kps["左卡"], kps["右卡"], TS),
+            ).lastrowid
+        return cand_id, kps
+
     def test_merge_transfers_unique_target_sync_and_reports_unclaimed_notes(self):
         with closing(db.connect()) as conn, conn:
             kps = self._seed(conn, "同步合并", ["保留卡", "被合并卡"])

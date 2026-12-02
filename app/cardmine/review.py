@@ -300,9 +300,13 @@ def _restore_sync(conn, row: dict) -> None:
     )
 
 
-def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
+def _resolve(
+    conn, candidate, action: str, keep_side: str = "left", back_mode: str = "merge"
+) -> dict:
     if keep_side not in ("left", "right"):
         raise ReviewError("不支持的保留方向")
+    if back_mode not in ("merge", "left", "right"):
+        raise ReviewError("不支持的背面处理方式")
     left_id = candidate["left_kp_id"]
     right_id = candidate["right_kp_id"]
     mention_id = candidate["mention_id"]
@@ -369,13 +373,21 @@ def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
     unclaimed_notes: list[dict] = []
 
     if action == "merge":
-        merged_back = survivor["back_md"] or ""
-        if discarded["back_md"] and discarded["back_md"].strip() != merged_back.strip():
-            merged_back = (
-                f"{merged_back.rstrip()}\n\n---\n\n{discarded['back_md'].strip()}"
-                if merged_back.strip()
-                else discarded["back_md"].strip()
-            )
+        if back_mode == "left":
+            merged_back = left["back_md"] or ""
+        elif back_mode == "right":
+            merged_back = right["back_md"] or ""
+        else:
+            merged_back = survivor["back_md"] or ""
+            if (
+                discarded["back_md"]
+                and discarded["back_md"].strip() != merged_back.strip()
+            ):
+                merged_back = (
+                    f"{merged_back.rstrip()}\n\n---\n\n{discarded['back_md'].strip()}"
+                    if merged_back.strip()
+                    else discarded["back_md"].strip()
+                )
 
         conn.execute(
             "UPDATE mention SET kp_id = ?, status = 'attached' WHERE kp_id = ?",
@@ -479,7 +491,7 @@ def _resolve(conn, candidate, action: str, keep_side: str = "left") -> dict:
 
 
 def resolve_candidate(
-    candidate_id: int, action: str, keep_side: str = "left"
+    candidate_id: int, action: str, keep_side: str = "left", back_mode: str = "merge"
 ) -> dict:
     if action not in ACTIONS:
         raise ReviewError("不支持的操作")
@@ -491,7 +503,7 @@ def resolve_candidate(
             raise ReviewError("候选不存在", 404)
         if candidate["status"] != "pending":
             raise ReviewError("该候选已处理")
-        result = _resolve(conn, candidate, action, keep_side)
+        result = _resolve(conn, candidate, action, keep_side, back_mode)
     return {"candidate_id": candidate_id, "action": action, **result}
 
 

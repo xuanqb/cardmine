@@ -20,6 +20,7 @@ const state = { page: 1, pageSize: 10, total: 0, q: "", status: "pending" };
 const actionState = { page: 1, pageSize: 10, total: 0 };
 const selected = new Set();
 const keepSide = new Map();
+const backMode = new Map();
 const ACTION_LABEL = { merge: "合并", merge_cards: "合并多卡", keep: "保持独立", ignore: "忽略" };
 
 let toastTimer = null;
@@ -56,6 +57,10 @@ function badge(text, className) {
 
 function getKeepSide(id) {
   return keepSide.get(id) || "left";
+}
+
+function getBackMode(id) {
+  return backMode.get(id) || "merge";
 }
 
 function sideLabel(item, side, chosen) {
@@ -189,6 +194,44 @@ function keepSideControl(item, leftPane, rightPane) {
   return row;
 }
 
+function backModeControl(item) {
+  const row = document.createElement("div");
+  row.className = "keep-side";
+
+  const label = document.createElement("span");
+  label.textContent = "合并后背面";
+
+  const group = document.createElement("div");
+  group.className = "segmented";
+  const buttons = [];
+
+  const update = (mode) => {
+    backMode.set(item.id, mode);
+    for (const button of buttons) {
+      button.classList.toggle("active", button.dataset.mode === mode);
+    }
+  };
+
+  for (const [value, text, title] of [
+    ["merge", "拼接两份", "两张卡的背面用分隔线拼在一起"],
+    ["left", "只留左侧", "只保留左侧卡片的背面"],
+    ["right", "只留右侧", "只保留右侧卡片的背面"],
+  ]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.mode = value;
+    button.textContent = text;
+    button.title = title;
+    button.classList.toggle("active", getBackMode(item.id) === value);
+    button.addEventListener("click", () => update(value));
+    buttons.push(button);
+    group.append(button);
+  }
+
+  row.append(label, group);
+  return row;
+}
+
 function parseCandidateReason(raw) {
   let text = (raw || "").trim();
   if (!text || text.includes("未 AI 复核")) {
@@ -301,6 +344,9 @@ function renderCandidate(item) {
   }
   if (item.status === "pending") {
     card.append(keepSideControl(item, leftPane, rightPane));
+    if ((item.left_back || "").trim() && (item.right_back || "").trim()) {
+      card.append(backModeControl(item));
+    }
     card.append(candidateActions(item));
   }
   return card;
@@ -366,10 +412,12 @@ async function resolveOne(candidateId, action) {
       body: JSON.stringify({
         action,
         keep_side: getKeepSide(candidateId),
+        back_mode: getBackMode(candidateId),
       }),
     });
     selected.delete(candidateId);
     keepSide.delete(candidateId);
+    backMode.delete(candidateId);
     const label = ACTION_LABEL[action] || "处理";
     const deletedCount = (result.deleted_notes || []).length;
     const noteErrors = result.note_delete_errors || [];
