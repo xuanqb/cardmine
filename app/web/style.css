@@ -2683,6 +2683,17 @@ button.mention-locate {
   font-size: 12px;
 }
 
+.mention-card-front {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mention-card-front a {
+  color: var(--text);
+  text-decoration: underline;
+}
+
 .clean-panel .markdown-body {
   margin-top: 8px;
 }

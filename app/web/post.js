@@ -146,6 +146,7 @@ function activateMention(id, target) {
 
 function linkMentions(mentions, segments) {
   const used = new Set();
+  const boundByText = new Map();
   let cursor = 0;
 
   mentions.forEach((mention, idx) => {
@@ -153,6 +154,11 @@ function linkMentions(mentions, segments) {
     if (!entry || entry.seg) return;
 
     const rawNorm = normText(mention.raw_text);
+    const bound = boundByText.get(rawNorm);
+    if (bound) {
+      entry.seg = bound;
+      return;
+    }
     const ctxNorm = normText(mention.context_md);
     const ctxHead = ctxNorm.slice(0, 48);
 
@@ -198,6 +204,7 @@ function linkMentions(mentions, segments) {
     });
 
     entry.seg = segEl;
+    boundByText.set(rawNorm, segEl);
     if (entry.locateBtn) entry.locateBtn.hidden = false;
   });
 }
@@ -244,11 +251,14 @@ function renderMeta(post) {
   const questionCount = new Set(
     (post.mentions || []).map((item) => normText(item.raw_text) || item.raw_text),
   ).size;
+  const mentionTotal = (post.mentions || []).length;
   const meta = [
     post.feed_name,
     post.author || "匿名",
     formatTime(post.fetched_at),
-    `${questionCount} 个问题`,
+    mentionTotal > questionCount
+      ? `${questionCount} 个问题 · ${mentionTotal} 条提及`
+      : `${questionCount} 个问题`,
   ];
   document.getElementById("post-meta").textContent = meta.join(" · ");
 }
@@ -271,21 +281,7 @@ function renderMentions(mentions) {
     return;
   }
 
-  const groups = [];
-  const byText = new Map();
-  for (const mention of mentions) {
-    const key = normText(mention.raw_text) || mention.raw_text;
-    const group = byText.get(key);
-    if (group) {
-      group.push(mention);
-    } else {
-      byText.set(key, [mention]);
-      groups.push([mention]);
-    }
-  }
-
-  groups.forEach((group, idx) => {
-    const mention = group[0];
+  mentions.forEach((mention, idx) => {
     const seq = mention.seq || idx + 1;
     const card = document.createElement("article");
     card.className = "mention-card";
@@ -327,16 +323,6 @@ function renderMentions(mentions) {
       pending.textContent = "待确认";
       badges.append(pending);
     }
-    if (group.length > 1) {
-      const multi = document.createElement("span");
-      multi.className = "badge";
-      multi.textContent =
-        new Set(group.map((item) => item.kp_id).filter(Boolean)).size > 1
-          ? `${group.length} 张卡`
-          : `×${group.length}`;
-      badges.append(multi);
-    }
-
     const locateBtn = document.createElement("button");
     locateBtn.type = "button";
     locateBtn.className = "ghost mention-locate";
@@ -358,6 +344,21 @@ function renderMentions(mentions) {
       card.append(context);
     }
 
+    if (
+      mention.kp_id &&
+      normText(mention.kp_front) !== normText(mention.raw_text)
+    ) {
+      const cardFront = document.createElement("p");
+      cardFront.className = "mention-card-front";
+      const label = document.createElement("span");
+      label.textContent = "归属卡片：";
+      const link = document.createElement("a");
+      link.href = `/cards/${mention.kp_id}`;
+      link.textContent = mention.kp_front;
+      cardFront.append(label, link);
+      card.append(cardFront);
+    }
+
     card.addEventListener("mouseenter", () => setHoverMention(mention.id, true));
     card.addEventListener("mouseleave", () => setHoverMention(mention.id, false));
     card.addEventListener("click", (event) => {
@@ -365,10 +366,7 @@ function renderMentions(mentions) {
       activateMention(mention.id, "right");
     });
 
-    const entry = { card, seg: null, locateBtn };
-    for (const item of group) {
-      mentionMap.set(String(item.id), entry);
-    }
+    mentionMap.set(String(mention.id), { card, seg: null, locateBtn });
     mentionList.append(card);
   });
 }
