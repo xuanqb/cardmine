@@ -299,7 +299,8 @@ function renderMentions(mentions) {
 
     const title = document.createElement(mention.kp_id ? "a" : "span");
     title.className = "mention-title";
-    title.textContent = mention.raw_text;
+    title.textContent =
+      mention.kp_id && mention.kp_front ? mention.kp_front : mention.raw_text;
     if (mention.kp_id) {
       title.href = `/cards/${mention.kp_id}`;
     }
@@ -348,15 +349,10 @@ function renderMentions(mentions) {
       mention.kp_id &&
       normText(mention.kp_front) !== normText(mention.raw_text)
     ) {
-      const cardFront = document.createElement("p");
-      cardFront.className = "mention-card-front";
-      const label = document.createElement("span");
-      label.textContent = "归属卡片：";
-      const link = document.createElement("a");
-      link.href = `/cards/${mention.kp_id}`;
-      link.textContent = mention.kp_front;
-      cardFront.append(label, link);
-      card.append(cardFront);
+      const rawLine = document.createElement("p");
+      rawLine.className = "mention-raw";
+      rawLine.textContent = `面经原文：${mention.raw_text}`;
+      card.append(rawLine);
     }
 
     card.addEventListener("mouseenter", () => setHoverMention(mention.id, true));

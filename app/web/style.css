@@ -2683,15 +2683,10 @@ button.mention-locate {
   font-size: 12px;
 }
 
-.mention-card-front {
+.mention-raw {
   margin: 6px 0 0;
   color: var(--text-muted);
   font-size: 12px;
-}
-
-.mention-card-front a {
-  color: var(--text);
-  text-decoration: underline;
 }
 
 .clean-panel .markdown-body {
