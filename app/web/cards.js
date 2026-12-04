@@ -2,6 +2,7 @@ const state = {
   moduleId: null,
   statuses: [],
   flagged: false,
+  compound: false,
   sort: "updated_desc",
   q: "",
   page: 1,
@@ -14,6 +15,7 @@ const listBox = document.getElementById("card-list");
 const searchInput = document.getElementById("search");
 const statusFilter = document.getElementById("status-filter");
 const flagFilter = document.getElementById("flag-filter");
+const compoundFilter = document.getElementById("compound-filter");
 const sortSelect = document.getElementById("sort");
 const prevButton = document.getElementById("prev");
 const nextButton = document.getElementById("next");
@@ -94,6 +96,7 @@ function restoreState() {
         moduleId: params.has("module_id") ? Number(params.get("module_id")) : null,
         statuses: params.getAll("status").filter((value) => STATUS_VALUES.has(value)),
         flagged: params.get("flagged") === "1",
+        compound: params.get("compound") === "1",
         sort: params.get("sort") || state.sort,
         q: params.get("q") || "",
         page: Number(params.get("page") || 1),
@@ -111,6 +114,7 @@ function restoreState() {
       : [];
   state.statuses = [...new Set(statuses.filter((s) => STATUS_VALUES.has(s)))];
   state.flagged = source.flagged === true;
+  state.compound = source.compound === true;
   if (SORT_VALUES.has(source.sort)) state.sort = source.sort;
   if (typeof source.q === "string") state.q = source.q;
   if (Number.isInteger(source.page) && source.page > 0) state.page = source.page;
@@ -121,6 +125,7 @@ function persistState() {
   if (state.moduleId !== null) params.set("module_id", String(state.moduleId));
   for (const status of state.statuses) params.append("status", status);
   if (state.flagged) params.set("flagged", "1");
+  if (state.compound) params.set("compound", "1");
   if (state.q) params.set("q", state.q);
   params.set("sort", state.sort);
   params.set("page", String(state.page));
@@ -175,6 +180,8 @@ function syncControls() {
   });
   flagFilter.classList.toggle("active", state.flagged);
   flagFilter.setAttribute("aria-pressed", String(state.flagged));
+  compoundFilter.classList.toggle("active", state.compound);
+  compoundFilter.setAttribute("aria-pressed", String(state.compound));
   sortSelect.value = state.sort;
 }
 
@@ -537,6 +544,7 @@ function buildFilterParams() {
   if (state.moduleId !== null) params.set("module_id", String(state.moduleId));
   for (const status of state.statuses) params.append("status", status);
   if (state.flagged) params.set("flagged", "1");
+  if (state.compound) params.set("compound", "1");
   if (state.q) params.set("q", state.q);
   return params;
 }
@@ -856,6 +864,13 @@ statusFilter.addEventListener("click", (event) => {
 
 flagFilter.addEventListener("click", () => {
   state.flagged = !state.flagged;
+  syncControls();
+  state.page = 1;
+  loadCards();
+});
+
+compoundFilter.addEventListener("click", () => {
+  state.compound = !state.compound;
   syncControls();
   state.page = 1;
   loadCards();

@@ -12,6 +12,7 @@ from . import aliases
 from .ai import AIClient, AIError
 from .collect.merge import Merger, _verify_same, drop_vectors
 from .db import connect, utc_now
+from .importer.textfmt import normalize_front
 
 try:
     import numpy as np
@@ -761,6 +762,189 @@ def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
     }
 
 
+SPLIT_MIN_ITEMS = 2
+SPLIT_MAX_ITEMS = 10
+
+
+def _copy_mentions(conn, mentions: list[dict], kp_id: int) -> list[int]:
+    """把原卡的提及复制到目标卡；同一句话在同一张卡上只保留一条。"""
+    created: list[int] = []
+    for row in mentions:
+        exists = conn.execute(
+            "SELECT 1 FROM mention WHERE post_id = ? AND raw_text = ? AND kp_id = ?",
+            (row["post_id"], row["raw_text"], kp_id),
+        ).fetchone()
+        if exists is not None:
+            continue
+        cursor = conn.execute(
+            "INSERT INTO mention"
+            "(post_id, seq, raw_text, context_md, section, topic, subtype, "
+            " kp_id, status, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'attached', ?)",
+            (
+                row["post_id"],
+                row["seq"],
+                row["raw_text"],
+                row["context_md"],
+                row["section"],
+                row["topic"],
+                row["subtype"],
+                kp_id,
+                row["created_at"],
+            ),
+        )
+        created.append(cursor.lastrowid)
+    return created
+
+
+def split_card(card_id: int, items: list[dict], bind_index: int = 0) -> dict:
+    """把一张复合卡拆成多张单考点卡；绑定行沿用原卡，其余行新建或并入同问法卡。"""
+    if not SPLIT_MIN_ITEMS <= len(items) <= SPLIT_MAX_ITEMS:
+        raise ReviewError(f"拆卡需要 {SPLIT_MIN_ITEMS}–{SPLIT_MAX_ITEMS} 张子卡")
+    if not 0 <= bind_index < len(items):
+        raise ReviewError("请选择保留原卡的那一行")
+
+    prepared: list[dict] = []
+    for item in items:
+        front = str(item.get("front_md") or "").strip()
+        norm = normalize_front(front)
+        if not norm:
+            raise ReviewError("每张子卡都要填写正面")
+        raw_back = item.get("back_md")
+        prepared.append(
+            {
+                "front_md": front,
+                "front_norm": norm,
+                "back_md": None if raw_back is None else str(raw_back).strip(),
+            }
+        )
+    if len({item["front_norm"] for item in prepared}) != len(prepared):
+        raise ReviewError("子卡正面不能重复")
+
+    with closing(connect()) as conn, conn:
+        original = conn.execute(
+            "SELECT * FROM knowledge_point WHERE id = ?", (card_id,)
+        ).fetchone()
+        if original is None:
+            raise ReviewError("卡片不存在", 404)
+        note = conn.execute(
+            "SELECT 1 FROM anki_sync WHERE kp_id = ? AND anki_note_id IS NOT NULL "
+            "LIMIT 1",
+            (card_id,),
+        ).fetchone()
+        if note is not None:
+            raise ReviewError("这张卡已推送到 Anki，不能拆", 409)
+
+        group_id = original["group_id"]
+
+        def find_same_front(norm: str):
+            return conn.execute(
+                "SELECT id FROM knowledge_point WHERE front_norm = ? "
+                "AND group_id IS ? AND id != ?",
+                (norm, group_id, card_id),
+            ).fetchone()
+
+        bind = prepared[bind_index]
+        collision = find_same_front(bind["front_norm"])
+        if collision is not None:
+            raise ReviewError(
+                f"保留原卡的问法已经有卡片 {collision['id']}，请换一行保留原卡", 409
+            )
+
+        mentions = _snapshot(conn, "mention", "WHERE kp_id = ?", (card_id,))
+        alias_rows = _snapshot(conn, "kp_alias", "WHERE owner_kp_id = ?", (card_id,))
+        edge_rows = _snapshot(
+            conn, "kp_merge_edge", "WHERE survivor_kp_id = ?", (card_id,)
+        )
+        now = utc_now()
+        created_ids: list[int] = []
+        copied_mention_ids: list[int] = []
+        merged_into: list[dict] = []
+
+        for index, item in enumerate(prepared):
+            if index == bind_index:
+                continue
+            existing = find_same_front(item["front_norm"])
+            if existing is not None:
+                target_id = int(existing["id"])
+                merged_into.append(
+                    {"front_md": item["front_md"], "kp_id": target_id}
+                )
+            else:
+                target_id = conn.execute(
+                    "INSERT INTO knowledge_point"
+                    "(front_md, back_md, front_norm, module_id, group_id, status, "
+                    " origin, created_at, updated_at) "
+                    "VALUES(?, ?, ?, ?, ?, 'draft', ?, ?, ?)",
+                    (
+                        item["front_md"],
+                        item["back_md"] or "",
+                        item["front_norm"],
+                        original["module_id"],
+                        group_id,
+                        original["origin"],
+                        now,
+                        now,
+                    ),
+                ).lastrowid
+                drop_vectors(conn, target_id)
+                created_ids.append(target_id)
+            copied_mention_ids.extend(_copy_mentions(conn, mentions, target_id))
+
+        payload = {
+            "action": "split_cards",
+            "card_id": card_id,
+            "kps": [dict(original)],
+            "created_ids": created_ids,
+            "copied_mention_ids": copied_mention_ids,
+            "merged_into": merged_into,
+            "bind_index": bind_index,
+            "aliases": alias_rows,
+            "merge_edges": edge_rows,
+            "summary": {
+                "left_front": original["front_md"],
+                "right_front": " / ".join(item["front_md"] for item in prepared),
+                "mention_text": None,
+            },
+        }
+        action_id = conn.execute(
+            "INSERT INTO review_action(candidate_id, action, payload, created_at) "
+            "VALUES(NULL, ?, ?, ?)",
+            ("split_cards", json.dumps(payload, ensure_ascii=False), now),
+        ).lastrowid
+
+        bound_back = (
+            bind["back_md"]
+            if bind["back_md"] is not None
+            else (original["back_md"] or "")
+        )
+        conn.execute(
+            "UPDATE knowledge_point SET front_md = ?, front_norm = ?, back_md = ?, "
+            "updated_at = ? WHERE id = ?",
+            (bind["front_md"], bind["front_norm"], bound_back, now, card_id),
+        )
+        if bind["front_norm"] != original["front_norm"]:
+            # 原卡换了身份，旧向量与旧合并来源都不再属于它
+            drop_vectors(conn, card_id)
+        conn.execute("DELETE FROM kp_alias WHERE owner_kp_id = ?", (card_id,))
+        conn.execute(
+            "DELETE FROM kp_merge_edge WHERE survivor_kp_id = ?", (card_id,)
+        )
+        conn.execute(
+            "UPDATE anki_sync SET pushed_hash = NULL, pushed_front_hash = NULL, "
+            "pushed_back_hash = NULL, force_push = 1 WHERE kp_id = ?",
+            (card_id,),
+        )
+
+    return {
+        "card_id": card_id,
+        "action_id": action_id,
+        "created_ids": created_ids,
+        "merged_into": merged_into,
+        "copied_mentions": len(copied_mention_ids),
+    }
+
+
 def list_actions(page: int = 1, page_size: int = 10) -> dict:
     page = max(1, page)
     page_size = min(50, max(1, page_size))
@@ -834,6 +1018,41 @@ def undo_action(action_id: int) -> dict:
             conn.execute(
                 "DELETE FROM dup_exclusion WHERE action_id = ?", (action_id,)
             )
+        elif row["action"] == "split_cards":
+            mention_ids = [int(item) for item in payload.get("copied_mention_ids") or []]
+            created_ids = [int(item) for item in payload.get("created_ids") or []]
+            targets = [
+                *created_ids,
+                *[
+                    int(item["kp_id"])
+                    for item in payload.get("merged_into") or []
+                    if item.get("kp_id") is not None
+                ],
+            ]
+            if created_ids:
+                placeholders = ", ".join("?" for _ in created_ids)
+                pushed = conn.execute(
+                    "SELECT 1 FROM anki_sync WHERE anki_note_id IS NOT NULL "
+                    f"AND kp_id IN ({placeholders}) LIMIT 1",
+                    created_ids,
+                ).fetchone()
+                if pushed is not None:
+                    raise ReviewError("拆出的卡片已推送到 Anki，不能撤销")
+            if mention_ids and targets:
+                conn.execute(
+                    f"DELETE FROM mention WHERE id IN "
+                    f"({', '.join('?' for _ in mention_ids)}) "
+                    f"AND kp_id IN ({', '.join('?' for _ in targets)})",
+                    [*mention_ids, *targets],
+                )
+            if created_ids:
+                for created_id in created_ids:
+                    drop_vectors(conn, created_id)
+                conn.execute(
+                    f"DELETE FROM knowledge_point WHERE id IN "
+                    f"({', '.join('?' for _ in created_ids)})",
+                    created_ids,
+                )
 
         deleted_notes = {
             (int(pair[0]), int(pair[1]))
@@ -842,6 +1061,10 @@ def undo_action(action_id: int) -> dict:
         }
         for snapshot in payload.get("kps") or []:
             _restore(conn, "knowledge_point", snapshot, "id")
+        for snapshot in payload.get("aliases") or []:
+            _restore(conn, "kp_alias", snapshot, "id")
+        for snapshot in payload.get("merge_edges") or []:
+            _restore(conn, "kp_merge_edge", snapshot, "source_kp_id")
         for snapshot in payload.get("mentions") or []:
             _restore(conn, "mention", snapshot, "id")
         for snapshot in payload.get("syncs") or []:

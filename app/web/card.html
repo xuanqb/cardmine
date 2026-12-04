@@ -173,6 +173,7 @@
               <a class="button-link" id="prev-card" hidden>← 上一张</a>
               <a class="button-link" id="next-card" hidden>下一张 →</a>
               <button type="button" class="ghost" id="ai-open">AI 对话</button>
+              <button type="button" class="ghost" id="split-open" hidden>拆卡</button>
               <button type="button" class="ghost" id="save-ready-button" title="保存并标记为已整理（⌘/Ctrl + Shift + S）">保存并整理</button>
               <button type="button" id="save-button" title="保存当前修改（⌘/Ctrl + S）">保存</button>
             </div>
@@ -232,6 +233,24 @@
     </form>
     <p class="ai-error" id="ai-error" hidden></p>
   </aside>
+
+  <div class="modal-backdrop" id="split-modal" hidden>
+    <div class="modal split-modal" role="dialog" aria-modal="true" aria-labelledby="split-title">
+      <h2 id="split-title">拆卡</h2>
+      <p class="modal-hint">
+        一张卡只放一个考点。每行填一个子考点的正面，背面可留空稍后补；选中一行保留原卡，
+        它会继续持有原来的出现次数、AI 对话与创建时间。与组内已有卡问法完全相同的行不会新建，只把这次出现并入那张卡。
+      </p>
+      <div class="split-rows" id="split-rows"></div>
+      <p class="split-error" id="split-error" hidden></p>
+      <div class="modal-actions split-actions">
+        <button type="button" class="ghost" id="split-add">加一行</button>
+        <span class="split-spacer"></span>
+        <button type="button" class="ghost" id="split-cancel">取消</button>
+        <button type="button" id="split-confirm">确认拆卡</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     if (window.matchMedia("(min-width: 901px)").matches) {

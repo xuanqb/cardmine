@@ -3386,6 +3386,78 @@ button.mention-locate {
   gap: 8px;
 }
 
+/* ---------- 拆卡 Modal ---------- */
+
+.split-modal {
+  width: min(720px, 100%);
+}
+
+.split-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.split-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.split-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.split-row-index {
+  font-weight: 600;
+}
+
+.split-keep {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.split-row-remove {
+  margin-left: auto;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.split-front,
+.split-back {
+  width: 100%;
+}
+
+.split-back {
+  resize: vertical;
+  font-family: inherit;
+}
+
+.split-error {
+  margin: 0 0 10px;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.split-actions {
+  align-items: center;
+}
+
+.split-spacer {
+  flex: 1;
+}
+
 /* ---------- 设置 / 同步 / 冲突 / 维护 ---------- */
 
 .settings-tabs {

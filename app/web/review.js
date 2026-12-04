@@ -21,7 +21,13 @@ const actionState = { page: 1, pageSize: 10, total: 0 };
 const selected = new Set();
 const keepSide = new Map();
 const backMode = new Map();
-const ACTION_LABEL = { merge: "合并", merge_cards: "合并多卡", keep: "保持独立", ignore: "忽略" };
+const ACTION_LABEL = {
+  merge: "合并",
+  merge_cards: "合并多卡",
+  keep: "保持独立",
+  ignore: "忽略",
+  split_cards: "拆卡",
+};
 
 let toastTimer = null;
 let busy = false;

@@ -122,6 +122,7 @@ def _build_card_filters(
     flagged: bool,
     q: str | None,
     sort: str,
+    compound: bool = False,
 ) -> tuple[str, list, bool] | None:
     if sort not in SORTS:
         raise HTTPException(status_code=400, detail="不支持的排序方式")
@@ -156,6 +157,25 @@ def _build_card_filters(
             "(COALESCE(s.anki_flag, 0) > 0 OR COALESCE(s.flag_clear_pending, 0) > 0)"
         )
 
+    if compound:
+        # 仅用于找出疑似复合卡：多个问号，或并列多个对象、且不是对比题。
+        qmarks = (
+            "(LENGTH(kp.front_md) - LENGTH(REPLACE(kp.front_md, '？', '')))"
+            " + (LENGTH(kp.front_md) - LENGTH(REPLACE(kp.front_md, '?', '')))"
+        )
+        where.append(
+            "("
+            f" {qmarks} >= 2"
+            f" OR ({qmarks} >= 1 AND LENGTH(kp.front_md) >= 12"
+            "  AND (kp.front_md LIKE '%及%' OR kp.front_md LIKE '%以及%'"
+            "   OR kp.front_md LIKE '%、%' OR kp.front_md LIKE '%分别%'"
+            "   OR kp.front_md LIKE '%和%' OR kp.front_md LIKE '%与%')"
+            "  AND kp.front_md NOT LIKE '%区别%'"
+            "  AND kp.front_md NOT LIKE '%不同%'"
+            "  AND kp.front_md NOT LIKE '%差异%')"
+            ")"
+        )
+
     clause = f"WHERE {' AND '.join(where)}" if where else ""
     return clause, params, flagged
 
@@ -165,13 +185,16 @@ def list_cards(
     module_id: int | None = None,
     status: Annotated[list[str] | None, Query()] = None,
     flagged: bool = False,
+    compound: bool = False,
     q: str | None = None,
     sort: str = "updated_desc",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
     with closing(connect()) as conn:
-        built = _build_card_filters(conn, module_id, status, flagged, q, sort)
+        built = _build_card_filters(
+            conn, module_id, status, flagged, q, sort, compound
+        )
         if built is None:
             return {
                 "items": [],
@@ -232,6 +255,7 @@ def list_card_ids(
     module_id: int | None = None,
     status: Annotated[list[str] | None, Query()] = None,
     flagged: bool = False,
+    compound: bool = False,
     q: str | None = None,
     sort: str = "updated_desc",
     after: str | None = None,
@@ -245,7 +269,9 @@ def list_card_ids(
     cursor = _decode_cursor(before or after, sort) if (before or after) else None
 
     with closing(connect()) as conn:
-        built = _build_card_filters(conn, module_id, status, flagged, q, sort)
+        built = _build_card_filters(
+            conn, module_id, status, flagged, q, sort, compound
+        )
         if built is None:
             return {
                 "ids": [],
@@ -599,6 +625,32 @@ def mark_cards_ready(payload: CardReady) -> dict:
         "skipped_ids": skipped,
         "failed": [{"id": card_id, "reason": "卡片不存在"} for card_id in missing],
     }
+
+
+class SplitItem(BaseModel):
+    front_md: str = Field(min_length=1)
+    back_md: str | None = None
+
+
+class CardSplit(BaseModel):
+    items: list[SplitItem] = Field(min_length=2, max_length=10)
+    bind_index: int = Field(0, ge=0)
+
+
+@router.post("/cards/{card_id}/split")
+def split_card(card_id: int, payload: CardSplit) -> dict:
+    try:
+        result = review.split_card(
+            card_id,
+            [item.model_dump() for item in payload.items],
+            payload.bind_index,
+        )
+    except review.ReviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+    with closing(connect()) as conn:
+        result["card"] = _fetch_detail(conn, card_id)
+    return result
 
 
 class CardUpdate(BaseModel):
