@@ -852,7 +852,11 @@ def split_card(card_id: int, items: list[dict], bind_index: int = 0) -> dict:
             )
 
         mentions = _snapshot(conn, "mention", "WHERE kp_id = ?", (card_id,))
-        alias_rows = _snapshot(conn, "kp_alias", "WHERE owner_kp_id = ?", (card_id,))
+        # 别名的 embedding 是 BLOB，不能进 JSON 快照；撤销后由 backfill 重算
+        alias_rows = [
+            {key: value for key, value in row.items() if key != "embedding"}
+            for row in _snapshot(conn, "kp_alias", "WHERE owner_kp_id = ?", (card_id,))
+        ]
         edge_rows = _snapshot(
             conn, "kp_merge_edge", "WHERE survivor_kp_id = ?", (card_id,)
         )

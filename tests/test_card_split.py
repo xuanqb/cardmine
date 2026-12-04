@@ -1,3 +1,4 @@
+import struct
 import sys
 import tempfile
 import unittest
@@ -210,9 +211,11 @@ class SplitCardTest(unittest.TestCase):
         seed = self._seed("线程池的工作原理、核心参数及拒绝策略是什么？")
         with closing(db.connect()) as conn, conn:
             conn.execute(
-                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, created_at) "
-                "VALUES(?, '线程池使用的是哪一种拒绝策略？', '线程池使用的是哪一种拒绝策略', ?)",
-                (seed["kp_id"], TS),
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, embed_dim, "
+                " embedding, created_at) "
+                "VALUES(?, '线程池使用的是哪一种拒绝策略？', "
+                " '线程池使用的是哪一种拒绝策略', 2, ?, ?)",
+                (seed["kp_id"], struct.pack("2f", 0.1, 0.2), TS),
             )
             conn.execute(
                 "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
@@ -260,6 +263,11 @@ class SplitCardTest(unittest.TestCase):
                 ).fetchone()["value"],
                 1,
             )
+            alias = conn.execute(
+                "SELECT embedding FROM kp_alias WHERE owner_kp_id = ?",
+                (seed["kp_id"],),
+            ).fetchone()
+            self.assertIsNone(alias["embedding"])
 
     def test_undo_rejects_when_child_was_pushed(self):
         seed = self._seed("线程池的工作原理、核心参数及拒绝策略是什么？")
