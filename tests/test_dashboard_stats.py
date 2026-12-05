@@ -14,7 +14,23 @@ from cardmine.anki.client import AnkiError  # noqa: E402
 from cardmine.api import anki as anki_api  # noqa: E402
 from cardmine.api import cards as cards_api  # noqa: E402
 from cardmine.api import stats  # noqa: E402
+from cardmine.export import local_media_refs  # noqa: E402
 from cardmine.importer.textfmt import normalize_front  # noqa: E402
+
+
+class LocalMediaRefsTest(unittest.TestCase):
+    def test_ignores_img_tags_inside_code(self):
+        back = (
+            "示例代码：\n\n```html\n<img src=''>\n<img>\n"
+            '<img src="外部图片">\n```\n\n'
+            '正文提到 `<img src="外部css">` 也可以跨域加载。\n\n'
+            '<img src="real.png">'
+        )
+        self.assertEqual(local_media_refs(back), {"real.png"})
+
+    def test_keeps_media_outside_code(self):
+        back = "![图](shot.jpg)\n\n[sound:ding.mp3]"
+        self.assertEqual(local_media_refs(back), {"shot.jpg", "ding.mp3"})
 
 
 class DashboardStatsTest(unittest.TestCase):

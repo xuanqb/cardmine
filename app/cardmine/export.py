@@ -25,6 +25,7 @@ MODEL_NAME = "Basic"
 _MD_IMG_RE = re.compile(r"!\[[^\]]*\]\(\s*([^)\s]+)\s*\)")
 _HTML_IMG_RE = re.compile(r'<img\b[^>]*\bsrc=["\']([^"\']+)["\']', re.I)
 _SOUND_RE = re.compile(r"\[sound:([^\]]+)\]")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 _REMOTE_PREFIXES = ("http://", "https://", "//", "data:", "/")
 
 _TEMPLATE_HEAD = """<div class="%s">{{%s}}</div>
@@ -136,11 +137,28 @@ def _csv_deck_name(module_path: str | None) -> str:
     return (module_path or "Default").replace("/", "::")
 
 
+def _strip_code(text: str) -> str:
+    """去掉围栏代码块与行内代码：其中的 <img src="外部图片"> 是示例而非媒体引用。"""
+    kept: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if fence is None:
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                fence = stripped[:3]
+                continue
+            kept.append(line)
+        elif stripped.startswith(fence):
+            fence = None
+    return _INLINE_CODE_RE.sub("", "\n".join(kept))
+
+
 def local_media_refs(*texts: str) -> set[str]:
     refs: set[str] = set()
     for text in texts:
         if not text:
             continue
+        text = _strip_code(text)
         refs.update(_MD_IMG_RE.findall(text))
         refs.update(_HTML_IMG_RE.findall(text))
         refs.update(_SOUND_RE.findall(text))
