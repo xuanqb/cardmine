@@ -366,6 +366,62 @@ class SamePostFlagTest(unittest.TestCase):
         self.assertEqual(row["back_md"], "右侧答案")
         self.assertIsNone(discarded)
 
+    def test_merge_deduplicates_sentence_shared_by_both_cards(self):
+        cand_id, kps = self._seed_back_pair()
+        with closing(db.connect()) as conn, conn:
+            original = conn.execute(
+                "SELECT post_id, seq, raw_text FROM mention WHERE kp_id = ?",
+                (kps["右卡"],),
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
+                "VALUES(?, ?, ?, 'tech', ?, 'attached', ?)",
+                (
+                    original["post_id"],
+                    original["seq"],
+                    original["raw_text"],
+                    kps["左卡"],
+                    TS,
+                ),
+            )
+
+        review.resolve_candidate(cand_id, "merge", keep_side="left")
+
+        with closing(db.connect()) as conn:
+            rows = conn.execute(
+                "SELECT kp_id FROM mention WHERE post_id = ? AND raw_text = ?",
+                (original["post_id"], original["raw_text"]),
+            ).fetchall()
+        self.assertEqual([row["kp_id"] for row in rows], [kps["左卡"]])
+
+    def test_merge_cards_deduplicates_sentence_shared_by_sources(self):
+        with closing(db.connect()) as conn, conn:
+            kps = self._seed(conn, "手工合并", ["存活卡", "来源卡"])
+            original = conn.execute(
+                "SELECT post_id, seq, raw_text FROM mention WHERE kp_id = ?",
+                (kps["来源卡"],),
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
+                "VALUES(?, ?, ?, 'tech', ?, 'attached', ?)",
+                (
+                    original["post_id"],
+                    original["seq"],
+                    original["raw_text"],
+                    kps["存活卡"],
+                    TS,
+                ),
+            )
+
+        review.merge_cards(kps["存活卡"], [kps["来源卡"]])
+
+        with closing(db.connect()) as conn:
+            rows = conn.execute(
+                "SELECT kp_id FROM mention WHERE post_id = ? AND raw_text = ?",
+                (original["post_id"], original["raw_text"]),
+            ).fetchall()
+        self.assertEqual([row["kp_id"] for row in rows], [kps["存活卡"]])
+
     def _seed_back_pair(self):
         with closing(db.connect()) as conn, conn:
             kps = self._seed(conn, "背面取舍", ["左卡", "右卡"])

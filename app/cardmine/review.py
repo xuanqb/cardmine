@@ -50,6 +50,26 @@ def _pair_key(left_id: int, right_id: int) -> tuple[int, int]:
     return (left_id, right_id) if left_id < right_id else (right_id, left_id)
 
 
+def _move_mentions(conn, source_ids: list[int], survivor_id: int) -> None:
+    """把来源卡的提及迁到存活卡。
+
+    拆分后同一句话可能已同时挂在存活卡上，直接 UPDATE 会撞
+    mention(post_id, raw_text, kp_id) 唯一约束，先删掉迁移后会重复的行。
+    """
+    placeholders = ",".join("?" * len(source_ids))
+    conn.execute(
+        f"DELETE FROM mention WHERE kp_id IN ({placeholders}) AND EXISTS ("
+        " SELECT 1 FROM mention AS dup WHERE dup.kp_id = ?"
+        " AND dup.post_id = mention.post_id AND dup.raw_text = mention.raw_text)",
+        (*source_ids, survivor_id),
+    )
+    conn.execute(
+        f"UPDATE mention SET kp_id = ?, status = 'attached' "
+        f"WHERE kp_id IN ({placeholders})",
+        (survivor_id, *source_ids),
+    )
+
+
 def _record_exclusion(conn, left, right, action_id: int, now: str) -> None:
     left_id, right_id = _pair_key(int(left["id"]), int(right["id"]))
     first, second = (
@@ -390,10 +410,7 @@ def _resolve(
                     else discarded["back_md"].strip()
                 )
 
-        conn.execute(
-            "UPDATE mention SET kp_id = ?, status = 'attached' WHERE kp_id = ?",
-            (survivor_id, discarded_id),
-        )
+        _move_mentions(conn, [discarded_id], survivor_id)
 
         survivor_syncs = {
             int(row["target_id"]): dict(row)
@@ -729,11 +746,7 @@ def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
         )
         action_id = cursor.lastrowid
 
-        conn.execute(
-            f"UPDATE mention SET kp_id = ?, status = 'attached' "
-            f"WHERE kp_id IN ({source_placeholders})",
-            (survivor_id, *sources),
-        )
+        _move_mentions(conn, sources, survivor_id)
         conn.execute(
             "UPDATE knowledge_point SET back_md = ?, updated_at = ? WHERE id = ?",
             (merged_back, now, survivor_id),
