@@ -11,6 +11,11 @@ const TOPIC_LABELS = {
   nontech: "非技术",
 };
 
+const AI_NOTICE = {
+  failed: "切题失败，仍在自动重试",
+  abandoned: "已放弃自动切题",
+};
+
 let toastTimer = null;
 let markdown = null;
 const mentionMap = new Map();
@@ -383,10 +388,62 @@ function locateFromQuery(mentions) {
   }
 }
 
+function renderAiNotice(post) {
+  const old = document.getElementById("ai-notice");
+  if (old) old.remove();
+  const label = AI_NOTICE[post.ai_status];
+  if (!label) return;
+  const box = document.createElement("div");
+  box.id = "ai-notice";
+  box.className = "ai-notice";
+  const title = document.createElement("p");
+  title.className = "ai-notice-title";
+  title.textContent = [
+    label,
+    post.ai_attempts ? `已失败 ${post.ai_attempts} 次` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const detail = document.createElement("p");
+  detail.className = "ai-notice-detail";
+  detail.textContent = post.ai_error || "暂无错误信息";
+  const button = document.createElement("button");
+  button.type = "button";
+  button.id = "ai-retry";
+  button.textContent = "重新切题";
+  button.addEventListener("click", retryExtract);
+  box.append(title, detail, button);
+  document.getElementById("post-meta").after(box);
+}
+
+async function retryExtract() {
+  const button = document.getElementById("ai-retry");
+  if (!button) return;
+  button.disabled = true;
+  button.textContent = "切题中…";
+  try {
+    const result = await fetchJSON(`/api/posts/${postId}/retry-extract`, {
+      method: "POST",
+    });
+    showToast(
+      result.mentions
+        ? `重新切题完成，抽取 ${result.mentions} 个问题`
+        : "重新切题完成，仍没有抽取到问题",
+      !result.mentions,
+    );
+    window.location.reload();
+  } catch (error) {
+    showToast(error.message || "重新切题失败", true);
+    button.disabled = false;
+    button.textContent = "重新切题";
+  }
+}
+
 async function init() {
   try {
     const post = await fetchJSON(`/api/posts/${postId}`);
     renderMeta(post);
+    renderAiNotice(post);
     renderMentions(post.mentions);
     const segments = renderMarkdown(post.clean_md);
     linkMentions(post.mentions || [], segments);

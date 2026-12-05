@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import groups
-from ..collect import is_running, run_fetch
+from ..collect import is_running, retry_post, run_fetch
 from ..db import connect, utc_now
 from .settings import load_settings
 
@@ -295,6 +295,19 @@ def get_post(post_id: int) -> dict:
         "feed_name": post["feed_name"],
         "fetched_at": post["fetched_at"],
         "ai_status": post["ai_status"],
+        "ai_error": post["ai_error"],
+        "ai_attempts": post["ai_attempts"],
+        "ai_last_attempt_at": post["ai_last_attempt_at"],
         "clean_md": post["clean_md"],
         "mentions": [dict(row) for row in mentions],
     }
+
+
+@router.post("/posts/{post_id}/retry-extract")
+def retry_extract(post_id: int) -> dict:
+    try:
+        return retry_post(load_settings(), post_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -2689,6 +2689,27 @@ button.mention-locate {
   font-size: 12px;
 }
 
+.ai-notice {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--warning);
+  border-radius: 8px;
+  background: var(--warning-soft);
+}
+
+.ai-notice-title {
+  margin: 0;
+  font-weight: 600;
+  color: var(--warning);
+}
+
+.ai-notice-detail {
+  margin: 6px 0 10px;
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}
+
 .clean-panel .markdown-body {
   margin-top: 8px;
 }

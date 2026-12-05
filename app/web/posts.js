@@ -22,6 +22,7 @@ const AI_STATUS = {
   done: { label: "已切题", className: "ready" },
   pending: { label: "待处理", className: "draft" },
   failed: { label: "失败", className: "archived" },
+  abandoned: { label: "已放弃", className: "archived" },
 };
 
 function showToast(message, isError = false) {
@@ -445,6 +446,11 @@ document.getElementById("next").addEventListener("click", () => {
   }
 });
 fetchButton.addEventListener("click", runFetch);
+
+const initialAi = new URLSearchParams(window.location.search).get("ai_status");
+if (initialAi) {
+  document.getElementById("ai-filter").value = initialAi;
+}
 
 const feedPanel = document.getElementById("feed-panel");
 document.getElementById("feed-manage").addEventListener("click", async () => {

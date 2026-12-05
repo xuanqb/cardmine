@@ -383,8 +383,19 @@ def _alerts(
         alerts.append(
             {
                 "level": "warning",
-                "text": f"{ai['failed_posts']} 篇面经 AI 切题失败",
-                "href": "/posts",
+                "text": f"{ai['failed_posts']} 篇面经切题失败，仍在自动重试",
+                "href": "/posts?ai_status=failed",
+            }
+        )
+    if ai.get("abandoned_posts"):
+        alerts.append(
+            {
+                "level": "warning",
+                "text": (
+                    f"{ai['abandoned_posts']} 篇面经已放弃切题，"
+                    "需查看原因后手动重试"
+                ),
+                "href": "/posts?ai_status=abandoned",
             }
         )
     if media["missing_count"]:
@@ -435,12 +446,16 @@ def dashboard() -> dict:
             ).fetchone()["value"]
         }
         ai_rows = conn.execute(
-            "SELECT id, title, fetched_at FROM post WHERE ai_status = 'failed' "
+            "SELECT id, title, fetched_at, ai_error, ai_attempts FROM post "
+            "WHERE ai_status IN ('failed', 'abandoned') "
             "ORDER BY id DESC LIMIT 10"
         ).fetchall()
         ai = {
             "failed_posts": conn.execute(
                 "SELECT COUNT(*) AS value FROM post WHERE ai_status = 'failed'"
+            ).fetchone()["value"],
+            "abandoned_posts": conn.execute(
+                "SELECT COUNT(*) AS value FROM post WHERE ai_status = 'abandoned'"
             ).fetchone()["value"],
             "recent": [dict(row) for row in ai_rows],
         }

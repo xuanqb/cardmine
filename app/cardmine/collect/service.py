@@ -19,6 +19,7 @@ from .rss import FeedError, fetch_feed
 Progress = Callable[[str, int, int], None]
 
 MAX_RETRY_POSTS = 20
+MAX_AI_ATTEMPTS = 3
 
 _run_lock = threading.Lock()
 
@@ -97,6 +98,45 @@ def _insert_post(conn, feed_url: str, item) -> int:
     return cursor.lastrowid
 
 
+def _ai_client(settings: dict) -> AIClient:
+    return AIClient(
+        settings.get("ai_base_url", ""),
+        settings.get("ai_api_key", ""),
+        settings.get("ai_chat_model", ""),
+        settings.get("ai_embedding_model", ""),
+        settings.get("ai_embedding_base_url", ""),
+        settings.get("ai_embedding_api_key", ""),
+    )
+
+
+def _mark_ai_failure(conn, post_id: int, message: str) -> None:
+    """记录切题失败：写原因、累加次数，达到上限后标记 abandoned 不再自动重试。"""
+    row = conn.execute(
+        "SELECT ai_attempts FROM post WHERE id = ?", (post_id,)
+    ).fetchone()
+    attempts = int(row["ai_attempts"] or 0) + 1 if row is not None else 1
+    status = "abandoned" if attempts >= MAX_AI_ATTEMPTS else "failed"
+    conn.execute(
+        "UPDATE post SET ai_status = ?, ai_attempts = ?, ai_error = ?, "
+        " ai_last_attempt_at = ? WHERE id = ?",
+        (status, attempts, message[:500], utc_now(), post_id),
+    )
+
+
+def _post_seen(conn, feed_url: str, item) -> bool:
+    """同 guid 或同 feed 同 URL 都算已入库（guid 会随页面改版变化）。"""
+    if conn.execute("SELECT 1 FROM post WHERE guid = ?", (item.guid,)).fetchone():
+        return True
+    return (
+        conn.execute(
+            "SELECT 1 FROM post p JOIN feed f ON f.id = p.feed_id "
+            "WHERE f.url = ? AND p.url = ?",
+            (feed_url, item.link),
+        ).fetchone()
+        is not None
+    )
+
+
 def _process_post(
     conn,
     merger: Merger,
@@ -117,7 +157,11 @@ def _process_post(
     group = groups.get_group(conn, group_id)
 
     if not client.configured:
-        conn.execute("UPDATE post SET ai_status='failed' WHERE id=?", (post_id,))
+        # 配置问题不是内容问题：保持待处理，不累计失败次数
+        conn.execute(
+            "UPDATE post SET ai_error = ? WHERE id = ?",
+            ("未配置 AI，无法切题", post_id),
+        )
         conn.commit()
         report.ai_failed += 1
         report.errors.append(f"面经 {post_id}: 未配置 AI，无法切题")
@@ -135,7 +179,7 @@ def _process_post(
             group["path"] if group is not None else None,
         )
     except AIError as exc:
-        conn.execute("UPDATE post SET ai_status='failed' WHERE id=?", (post_id,))
+        _mark_ai_failure(conn, post_id, str(exc))
         conn.commit()
         report.ai_failed += 1
         report.errors.append(f"面经 {post_id}: {exc}")
@@ -147,9 +191,41 @@ def _process_post(
     _notify(progress, "归并题目", 0, 1)
     items = _store_mentions(conn, merger, post_id, group, group_id, mentions, report)
     _notify(progress, "归并题目", 1, 1)
-    conn.execute("UPDATE post SET ai_status='done' WHERE id=?", (post_id,))
+    conn.execute(
+        "UPDATE post SET ai_status='done', ai_error = NULL, ai_last_attempt_at = ? "
+        "WHERE id = ?",
+        (utc_now(), post_id),
+    )
     conn.commit()
     return items
+
+
+def retry_post(settings: dict, post_id: int) -> dict:
+    """手动重切一篇面经：清零失败次数后立即执行一次切题。"""
+    if not _run_lock.acquire(blocking=False):
+        raise RuntimeError("已有采集或导入任务在运行")
+    try:
+        client = _ai_client(settings)
+        report = FetchReport()
+        with closing(connect()) as conn:
+            post = conn.execute(
+                "SELECT id FROM post WHERE id = ?", (post_id,)
+            ).fetchone()
+            if post is None:
+                raise LookupError("面经不存在")
+            conn.execute("UPDATE post SET ai_attempts = 0 WHERE id = ?", (post_id,))
+            conn.commit()
+            merger = Merger(conn, client, settings)
+            items = _process_post(conn, merger, client, post_id, report)
+    finally:
+        _run_lock.release()
+
+    return {
+        "post_id": post_id,
+        "mentions": len(items),
+        "ai_failed": report.ai_failed,
+        "errors": report.errors,
+    }
 
 
 def _store_mentions(
@@ -441,14 +517,7 @@ def run_fetch(settings: dict, progress: Progress | None = None) -> dict:
 def _run_fetch(settings: dict, progress: Progress | None = None) -> dict:
     started = time.time()
     report = FetchReport()
-    client = AIClient(
-        settings.get("ai_base_url", ""),
-        settings.get("ai_api_key", ""),
-        settings.get("ai_chat_model", ""),
-        settings.get("ai_embedding_model", ""),
-        settings.get("ai_embedding_base_url", ""),
-        settings.get("ai_embedding_api_key", ""),
-    )
+    client = _ai_client(settings)
 
     with closing(connect()) as conn:
         feeds = conn.execute(
@@ -479,9 +548,7 @@ def _run_fetch(settings: dict, progress: Progress | None = None) -> dict:
             new_posts = 0
             for seq, item in enumerate(items, start=1):
                 _notify(progress, f"抓取 RSS · {index}/{total}", seq, len(items))
-                if conn.execute(
-                    "SELECT 1 FROM post WHERE guid = ?", (item.guid,)
-                ).fetchone():
+                if _post_seen(conn, feed["url"], item):
                     continue
                 post_id = _insert_post(conn, feed["url"], item)
                 new_posts += 1

@@ -10,7 +10,14 @@ sys.path.insert(0, str(ROOT / "app"))
 
 from cardmine import config, db  # noqa: E402
 from cardmine.ai import AIError  # noqa: E402
-from cardmine.collect.service import delete_manual_post, run_manual_post  # noqa: E402
+from cardmine.collect.service import (  # noqa: E402
+    FetchReport,
+    _post_seen,
+    _process_post,
+    delete_manual_post,
+    retry_post,
+    run_manual_post,
+)
 
 SETTINGS = {
     "ai_base_url": "",
@@ -218,8 +225,98 @@ class ManualImportTest(unittest.TestCase):
         self.assertEqual(result["items"], [])
         self.assertIn("boom", result["errors"][0])
         with closing(db.connect()) as conn:
-            status = conn.execute("SELECT ai_status FROM post").fetchone()["ai_status"]
-        self.assertEqual(status, "failed")
+            row = conn.execute(
+                "SELECT id, ai_status, ai_error, ai_attempts, ai_last_attempt_at "
+                "FROM post"
+            ).fetchone()
+        self.assertEqual(row["ai_status"], "failed")
+        self.assertEqual(row["ai_error"], "boom")
+        self.assertEqual(row["ai_attempts"], 1)
+        self.assertIsNotNone(row["ai_last_attempt_at"])
+
+    def test_ai_failure_abandons_after_three_attempts(self):
+        with mock.patch(
+            "cardmine.collect.service.extract_mentions",
+            side_effect=AIError("boom"),
+        ):
+            result = run_manual_post(AI_SETTINGS, None, "text", self.group_id)
+            # 自动重试不走 retry_post（不清零次数），这里直接驱动两轮
+            client = mock.Mock(configured=True)
+            with closing(db.connect()) as conn:
+                for _ in range(2):
+                    _process_post(
+                        conn, None, client, result["post_id"], FetchReport()
+                    )
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT ai_status, ai_attempts FROM post WHERE id = ?",
+                (result["post_id"],),
+            ).fetchone()
+        self.assertEqual(row["ai_status"], "abandoned")
+        self.assertEqual(row["ai_attempts"], 3)
+
+    def test_retry_post_resets_attempts_and_extracts(self):
+        with mock.patch(
+            "cardmine.collect.service.extract_mentions",
+            side_effect=AIError("boom"),
+        ):
+            result = run_manual_post(AI_SETTINGS, None, "text", self.group_id)
+        with mock.patch(
+            "cardmine.collect.service.extract_mentions",
+            return_value=[mention("重新切出来的问题")],
+        ):
+            retried = retry_post(AI_SETTINGS, result["post_id"])
+        self.assertEqual(retried["mentions"], 1)
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT ai_status, ai_error, ai_attempts FROM post WHERE id = ?",
+                (result["post_id"],),
+            ).fetchone()
+        self.assertEqual(row["ai_status"], "done")
+        self.assertIsNone(row["ai_error"])
+        self.assertEqual(row["ai_attempts"], 0)
+
+    def test_missing_ai_config_does_not_count_as_failure(self):
+        with mock.patch(
+            "cardmine.collect.service.extract_mentions",
+            side_effect=AIError("boom"),
+        ):
+            result = run_manual_post(AI_SETTINGS, None, "text", self.group_id)
+        retried = retry_post(SETTINGS, result["post_id"])
+        self.assertEqual(retried["ai_failed"], 1)
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT ai_status, ai_error, ai_attempts FROM post WHERE id = ?",
+                (result["post_id"],),
+            ).fetchone()
+        self.assertEqual(row["ai_status"], "failed")
+        self.assertIn("未配置 AI", row["ai_error"])
+        self.assertEqual(row["ai_attempts"], 0)
+
+    def test_post_seen_matches_same_url_with_new_guid(self):
+        with closing(db.connect()) as conn, conn:
+            feed_id = conn.execute(
+                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
+                "VALUES('https://example.com/rss', 'F', 1, 60, ?)",
+                (self.group_id,),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO post(guid, feed_id, title, url, fetched_at, ai_status) "
+                "VALUES('g1', ?, 'T', 'https://example.com/a', ?, 'done')",
+                (feed_id, "2026-01-01T00:00:00+00:00"),
+            )
+            seen = _post_seen(
+                conn,
+                "https://example.com/rss",
+                mock.Mock(guid="g2", link="https://example.com/a"),
+            )
+            unseen = _post_seen(
+                conn,
+                "https://example.com/rss",
+                mock.Mock(guid="g3", link="https://example.com/b"),
+            )
+        self.assertTrue(seen)
+        self.assertFalse(unseen)
 
     def test_progress_reports_phases(self):
         phases = []
