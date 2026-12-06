@@ -130,7 +130,18 @@ class AIClient:
             try:
                 data = self._post("/chat/completions", payload)
                 self._record_usage(data)
-                content = data["choices"][0]["message"]["content"]
+                choice = data["choices"][0]
+                content = ((choice.get("message") or {}).get("content") or "").strip()
+                if not content:
+                    # 有些网关收到 response_format 不报错，直接返回空内容
+                    if self.json_mode:
+                        self.json_mode = False
+                        payload.pop("response_format", None)
+                        continue
+                    raise AIError(
+                        "模型返回空内容"
+                        f"（finish_reason={choice.get('finish_reason')}）"
+                    )
                 return parse_json(content)
             except AIError as exc:
                 if self.json_mode and _json_mode_unsupported(exc):

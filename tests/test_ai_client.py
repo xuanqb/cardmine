@@ -60,6 +60,50 @@ class ChatJsonTest(unittest.TestCase):
             self.client.chat_json("system", "user")
         self.assertNotIn("response_format", redo.call_args[0][1])
 
+    def test_empty_content_falls_back_to_no_json_mode(self):
+        payloads = []
+
+        def fake_post(path, payload, **kwargs):
+            payloads.append(dict(payload))
+            if len(payloads) == 1:
+                return {
+                    "choices": [
+                        {
+                            "message": {"role": "assistant", "content": ""},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {},
+                }
+            return chat_response('{"ok": true}')
+
+        with mock.patch.object(self.client, "_post", side_effect=fake_post):
+            result = self.client.chat_json("system", "user")
+
+        self.assertEqual(result, {"ok": True})
+        self.assertIn("response_format", payloads[0])
+        self.assertNotIn("response_format", payloads[1])
+        self.assertFalse(self.client.json_mode)
+
+    def test_empty_content_without_json_mode_reports_reason(self):
+        def fake_post(path, payload, **kwargs):
+            return {
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": ""},
+                        "finish_reason": "length",
+                    }
+                ],
+                "usage": {},
+            }
+
+        self.client.json_mode = False
+        with mock.patch.object(self.client, "_post", side_effect=fake_post):
+            with self.assertRaises(AIError) as ctx:
+                self.client.chat_json("system", "user", retries=2)
+        self.assertIn("模型返回空内容", str(ctx.exception))
+        self.assertIn("length", str(ctx.exception))
+
     def test_other_400_still_retries_with_json_mode(self):
         calls = []
 
