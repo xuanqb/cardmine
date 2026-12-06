@@ -13,6 +13,17 @@ class AIError(Exception):
     pass
 
 
+_JSON_MODE_HINTS = ("response_format", "json_object", "json mode")
+
+
+def _json_mode_unsupported(exc: AIError) -> bool:
+    """供应商不认识 response_format 时会以 400/422 拒绝，识别后降级重试。"""
+    message = str(exc).lower()
+    if "http 400" not in message and "http 422" not in message:
+        return False
+    return any(hint in message for hint in _JSON_MODE_HINTS)
+
+
 def parse_json(text: str) -> dict:
     """解析模型输出，容忍 ```json 围栏与前后多余文本。"""
     text = (text or "").strip()
@@ -48,6 +59,8 @@ class AIClient:
         self.embedding_base_url = (embedding_base_url or self.base_url).rstrip("/")
         self.embedding_api_key = embedding_api_key or self.api_key
         self.reasoning_effort = (reasoning_effort or "").strip()
+        # chat_json 默认用 response_format 强制 JSON；供应商不支持时自动降级
+        self.json_mode = True
         self.usage = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -109,17 +122,27 @@ class AIClient:
             ],
             "temperature": 0.1,
         }
+        if self.json_mode:
+            payload["response_format"] = {"type": "json_object"}
         last: Exception | None = None
-        for attempt in range(retries):
+        attempt = 0
+        while attempt < retries:
             try:
                 data = self._post("/chat/completions", payload)
                 self._record_usage(data)
                 content = data["choices"][0]["message"]["content"]
                 return parse_json(content)
-            except (AIError, KeyError, IndexError, TypeError) as exc:
+            except AIError as exc:
+                if self.json_mode and _json_mode_unsupported(exc):
+                    self.json_mode = False
+                    payload.pop("response_format", None)
+                    continue
                 last = exc
-                if attempt + 1 < retries:
-                    time.sleep(2**attempt)
+            except (KeyError, IndexError, TypeError) as exc:
+                last = exc
+            attempt += 1
+            if attempt < retries:
+                time.sleep(2 ** (attempt - 1))
         raise AIError(f"AI 调用失败（重试 {retries} 次）: {last}")
 
     def _text_payload(self, system: str, user: str, temperature: float) -> dict:

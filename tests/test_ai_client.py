@@ -1,0 +1,79 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+from cardmine.ai.client import AIClient, AIError  # noqa: E402
+
+
+def chat_response(content: str) -> dict:
+    return {"choices": [{"message": {"content": content}}], "usage": {}}
+
+
+class ChatJsonTest(unittest.TestCase):
+    def setUp(self):
+        self.client = AIClient("http://ai.local/v1", "key", "model")
+        patcher = mock.patch("cardmine.ai.client.time.sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_sends_json_object_response_format(self):
+        seen = {}
+
+        def fake_post(path, payload, **kwargs):
+            seen.update(payload)
+            return chat_response('{"mentions": []}')
+
+        with mock.patch.object(self.client, "_post", side_effect=fake_post):
+            result = self.client.chat_json("system", "user")
+
+        self.assertEqual(result, {"mentions": []})
+        self.assertEqual(seen["response_format"], {"type": "json_object"})
+        self.assertEqual(seen["temperature"], 0.1)
+
+    def test_falls_back_when_provider_rejects_json_mode(self):
+        payloads = []
+
+        def fake_post(path, payload, **kwargs):
+            payloads.append(dict(payload))
+            if len(payloads) == 1:
+                raise AIError(
+                    'AI 服务返回 HTTP 400: {"error":"response_format is not supported"}'
+                )
+            return chat_response('{"ok": true}')
+
+        with mock.patch.object(self.client, "_post", side_effect=fake_post):
+            result = self.client.chat_json("system", "user")
+
+        self.assertEqual(result, {"ok": True})
+        self.assertIn("response_format", payloads[0])
+        self.assertNotIn("response_format", payloads[1])
+        self.assertFalse(self.client.json_mode)
+
+        # 降级是一次性的：同一客户端后续调用不再带 response_format
+        with mock.patch.object(
+            self.client, "_post", side_effect=fake_post
+        ) as redo:
+            self.client.chat_json("system", "user")
+        self.assertNotIn("response_format", redo.call_args[0][1])
+
+    def test_other_400_still_retries_with_json_mode(self):
+        calls = []
+
+        def fake_post(path, payload, **kwargs):
+            calls.append(dict(payload))
+            raise AIError("AI 服务返回 HTTP 400: context length exceeded")
+
+        with mock.patch.object(self.client, "_post", side_effect=fake_post):
+            with self.assertRaises(AIError):
+                self.client.chat_json("system", "user", retries=2)
+
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all("response_format" in item for item in calls))
+
+
+if __name__ == "__main__":
+    unittest.main()
