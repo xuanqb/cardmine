@@ -28,6 +28,40 @@ SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇�
 只输出 JSON，格式：
 {"mentions":[{"question":"...","topic":"tech","subtype":null,"section":"一面","context":"...","module":"<目标组路径>/MySQL"}]}"""
 
+EXTRACT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "mentions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string"},
+                    "topic": {"type": "string", "enum": ["tech", "algo", "nontech"]},
+                    "subtype": {
+                        "type": ["string", "null"],
+                        "enum": ["template", "personal", None],
+                    },
+                    "section": {"type": ["string", "null"]},
+                    "context": {"type": ["string", "null"]},
+                    "module": {"type": "string"},
+                },
+                "required": [
+                    "question",
+                    "topic",
+                    "subtype",
+                    "section",
+                    "context",
+                    "module",
+                ],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["mentions"],
+    "additionalProperties": False,
+}
+
 
 def _sanitize_module(value) -> str:
     if not isinstance(value, str):
@@ -106,5 +140,11 @@ def extract_mentions(
         f"已有模块：\n" + "\n".join(f"- {path}" for path in module_paths[:80]) + "\n\n"
         f"面经正文：\n{text}"
     )
-    payload = client.chat_json(SYSTEM_PROMPT, user)
+    payload = client.chat_json(
+        SYSTEM_PROMPT,
+        user,
+        schema=EXTRACT_SCHEMA,
+        schema_name="mentions",
+        timeout=300,
+    )
     return normalize_mentions(payload)

@@ -14,14 +14,15 @@ class AIError(Exception):
 
 
 _JSON_MODE_HINTS = ("response_format", "json_object", "json mode")
+_THINKING_HINTS = ("chat_template_kwargs", "enable_thinking")
 
 
-def _json_mode_unsupported(exc: AIError) -> bool:
-    """供应商不认识 response_format 时会以 400/422 拒绝，识别后降级重试。"""
+def _field_unsupported(exc: AIError, hints: tuple[str, ...]) -> bool:
+    """供应商不认识某个字段时会以 400/422 拒绝，识别后降级重试。"""
     message = str(exc).lower()
     if "http 400" not in message and "http 422" not in message:
         return False
-    return any(hint in message for hint in _JSON_MODE_HINTS)
+    return any(hint in message for hint in hints)
 
 
 def parse_json(text: str) -> dict:
@@ -51,6 +52,7 @@ class AIClient:
         embedding_base_url: str = "",
         embedding_api_key: str = "",
         reasoning_effort: str = "",
+        disable_thinking: bool = False,
     ):
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
@@ -59,8 +61,11 @@ class AIClient:
         self.embedding_base_url = (embedding_base_url or self.base_url).rstrip("/")
         self.embedding_api_key = embedding_api_key or self.api_key
         self.reasoning_effort = (reasoning_effort or "").strip()
-        # chat_json 默认用 response_format 强制 JSON；供应商不支持时自动降级
-        self.json_mode = True
+        # chat_json 的约束级别：2=json_schema，1=json_object，0=不约束；不支持时自动降级
+        self.json_level = 2
+        # 结构化输出关闭思考：推理模型的思考会耗尽输出预算，导致 content 为空
+        self.disable_thinking = disable_thinking
+        self.thinking_supported = True
         self.usage = {
             "prompt_tokens": 0,
             "completion_tokens": 0,
@@ -113,7 +118,15 @@ class AIClient:
         except json.JSONDecodeError as exc:
             raise AIError("AI 服务返回了非 JSON 响应") from exc
 
-    def chat_json(self, system: str, user: str, retries: int = 3) -> dict:
+    def chat_json(
+        self,
+        system: str,
+        user: str,
+        retries: int = 3,
+        schema: dict | None = None,
+        schema_name: str = "result",
+        timeout: int = 180,
+    ) -> dict:
         payload = {
             "model": self.chat_model,
             "messages": [
@@ -122,31 +135,45 @@ class AIClient:
             ],
             "temperature": 0.1,
         }
-        if self.json_mode:
-            payload["response_format"] = {"type": "json_object"}
         last: Exception | None = None
         attempt = 0
         while attempt < retries:
+            fmt = self._response_format(schema, schema_name)
+            used_schema = bool(fmt and fmt.get("type") == "json_schema")
+            if fmt:
+                payload["response_format"] = fmt
+            else:
+                payload.pop("response_format", None)
+            if self.disable_thinking and self.thinking_supported:
+                payload["chat_template_kwargs"] = {"enable_thinking": False}
+            else:
+                payload.pop("chat_template_kwargs", None)
             try:
-                data = self._post("/chat/completions", payload)
+                data = self._post("/chat/completions", payload, timeout=timeout)
                 self._record_usage(data)
                 choice = data["choices"][0]
                 content = ((choice.get("message") or {}).get("content") or "").strip()
                 if not content:
                     # 有些网关收到 response_format 不报错，直接返回空内容
-                    if self.json_mode:
-                        self.json_mode = False
-                        payload.pop("response_format", None)
+                    if payload.get("response_format"):
+                        self._degrade_json_mode(used_schema)
                         continue
                     raise AIError(
                         "模型返回空内容"
-                        f"（finish_reason={choice.get('finish_reason')}）"
+                        f"（finish_reason={choice.get('finish_reason')}，"
+                        "推理模型的思考可能已耗尽输出预算）"
                     )
                 return parse_json(content)
             except AIError as exc:
-                if self.json_mode and _json_mode_unsupported(exc):
-                    self.json_mode = False
-                    payload.pop("response_format", None)
+                if payload.get("response_format") and _field_unsupported(
+                    exc, _JSON_MODE_HINTS
+                ):
+                    self._degrade_json_mode(used_schema)
+                    continue
+                if payload.get("chat_template_kwargs") and _field_unsupported(
+                    exc, _THINKING_HINTS
+                ):
+                    self.thinking_supported = False
                     continue
                 last = exc
             except (KeyError, IndexError, TypeError) as exc:
@@ -155,6 +182,25 @@ class AIClient:
             if attempt < retries:
                 time.sleep(2 ** (attempt - 1))
         raise AIError(f"AI 调用失败（重试 {retries} 次）: {last}")
+
+    def _response_format(self, schema: dict | None, schema_name: str) -> dict | None:
+        """按当前严格级别构造 response_format：2=json_schema，1=json_object，0=不带。"""
+        if self.json_level >= 2 and schema:
+            return {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema_name,
+                    "strict": True,
+                    "schema": schema,
+                },
+            }
+        if self.json_level >= 1:
+            return {"type": "json_object"}
+        return None
+
+    def _degrade_json_mode(self, used_schema: bool) -> None:
+        """供应商不支持当前约束时降一级：json_schema → json_object → 不约束。"""
+        self.json_level = 1 if used_schema and self.json_level >= 2 else 0
 
     def _text_payload(self, system: str, user: str, temperature: float) -> dict:
         payload = {

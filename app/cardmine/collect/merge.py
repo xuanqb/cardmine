@@ -23,6 +23,16 @@ class VectorError(Exception):
 VERIFY_SYSTEM = """你是题库去重助手。判断两个面试问题是否在问同一个知识点（问法可以不同）。
 只输出 JSON：{"same": true 或 false, "reason": "简要中文理由"}"""
 
+VERIFY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "same": {"type": "boolean"},
+        "reason": {"type": "string"},
+    },
+    "required": ["same", "reason"],
+    "additionalProperties": False,
+}
+
 
 def _blob(vector: list[float]) -> bytes:
     return struct.pack(f"{len(vector)}f", *vector)
@@ -252,7 +262,13 @@ def ensure_module(
 
 
 def _verify_same(client: AIClient, left: str, right: str) -> tuple[bool, str]:
-    payload = client.chat_json(VERIFY_SYSTEM, f"问题A：{left}\n问题B：{right}", retries=2)
+    payload = client.chat_json(
+        VERIFY_SYSTEM,
+        f"问题A：{left}\n问题B：{right}",
+        retries=2,
+        schema=VERIFY_SCHEMA,
+        schema_name="verify",
+    )
     return bool(payload.get("same")), str(payload.get("reason") or "")[:200]
 
 

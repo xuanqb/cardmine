@@ -106,6 +106,7 @@ def _ai_client(settings: dict) -> AIClient:
         settings.get("ai_embedding_model", ""),
         settings.get("ai_embedding_base_url", ""),
         settings.get("ai_embedding_api_key", ""),
+        disable_thinking=bool(settings.get("ai_disable_thinking", True)),
     )
 
 

@@ -51,7 +51,7 @@ class ChatJsonTest(unittest.TestCase):
         self.assertEqual(result, {"ok": True})
         self.assertIn("response_format", payloads[0])
         self.assertNotIn("response_format", payloads[1])
-        self.assertFalse(self.client.json_mode)
+        self.assertEqual(self.client.json_level, 0)
 
         # 降级是一次性的：同一客户端后续调用不再带 response_format
         with mock.patch.object(
@@ -83,7 +83,7 @@ class ChatJsonTest(unittest.TestCase):
         self.assertEqual(result, {"ok": True})
         self.assertIn("response_format", payloads[0])
         self.assertNotIn("response_format", payloads[1])
-        self.assertFalse(self.client.json_mode)
+        self.assertEqual(self.client.json_level, 0)
 
     def test_empty_content_without_json_mode_reports_reason(self):
         def fake_post(path, payload, **kwargs):
@@ -97,12 +97,51 @@ class ChatJsonTest(unittest.TestCase):
                 "usage": {},
             }
 
-        self.client.json_mode = False
+        self.client.json_level = 0
         with mock.patch.object(self.client, "_post", side_effect=fake_post):
             with self.assertRaises(AIError) as ctx:
                 self.client.chat_json("system", "user", retries=2)
         self.assertIn("模型返回空内容", str(ctx.exception))
         self.assertIn("length", str(ctx.exception))
+
+    def test_disable_thinking_sends_chat_template_kwargs(self):
+        client = AIClient(
+            "http://ai.local/v1", "key", "model", disable_thinking=True
+        )
+        seen = {}
+
+        def fake_post(path, payload, **kwargs):
+            seen.update(payload)
+            return chat_response('{"ok": true}')
+
+        with mock.patch.object(client, "_post", side_effect=fake_post):
+            client.chat_json("system", "user")
+
+        self.assertEqual(
+            seen["chat_template_kwargs"], {"enable_thinking": False}
+        )
+
+    def test_drops_thinking_field_when_provider_rejects_it(self):
+        client = AIClient(
+            "http://ai.local/v1", "key", "model", disable_thinking=True
+        )
+        payloads = []
+
+        def fake_post(path, payload, **kwargs):
+            payloads.append(dict(payload))
+            if len(payloads) == 1:
+                raise AIError(
+                    'AI 服务返回 HTTP 400: {"error":"unknown field chat_template_kwargs"}'
+                )
+            return chat_response('{"ok": true}')
+
+        with mock.patch.object(client, "_post", side_effect=fake_post):
+            result = client.chat_json("system", "user")
+
+        self.assertEqual(result, {"ok": True})
+        self.assertIn("chat_template_kwargs", payloads[0])
+        self.assertNotIn("chat_template_kwargs", payloads[1])
+        self.assertFalse(client.thinking_supported)
 
     def test_other_400_still_retries_with_json_mode(self):
         calls = []
