@@ -454,6 +454,91 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
             finally:
                 config.DB_PATH = saved_db
 
+    def test_llm_verified_attach_records_alias_and_skips_repeat_llm(self):
+        vec_settings = {
+            **SETTINGS,
+            "ai_embedding_model": "embed-test",
+            "dup_high_threshold": 0.9,
+            "dup_low_threshold": 0.8,
+            "ai_embedding_dim": 4,
+        }
+        vectors = {
+            "请做一下自我介绍": [1.0, 0.0, 0.0, 0.0],
+            "简单自我介绍一下": [0.99, 0.14, 0.0, 0.0],
+        }
+
+        class FakeEmbedClient:
+            configured = True
+            embeddings_configured = True
+
+            def __init__(self):
+                self.embed_calls = 0
+                self.chat_calls = 0
+
+            def embed(self, texts):
+                self.embed_calls += 1
+                return [vectors[t] for t in texts]
+
+            def chat_json(self, system, user, **kwargs):
+                self.chat_calls += 1
+                return {"same": True, "reason": "都是自我介绍"}
+
+        fake_client = FakeEmbedClient()
+        with closing(db.connect()) as conn, conn:
+            kp_id = conn.execute(
+                "INSERT INTO knowledge_point"
+                "(front_md, back_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('请做一下自我介绍', '', '请做一下自我介绍', ?, "
+                "'2026-12-07T00:00:00+00:00', '2026-12-07T00:00:00+00:00')",
+                (self.group_id,),
+            ).lastrowid
+            post_id = conn.execute(
+                "INSERT INTO post(guid, feed_id, title, fetched_at) "
+                "VALUES('g-alias', ?, 'T', '2026-12-07T00:00:00+00:00')",
+                (self.feed_id,),
+            ).lastrowid
+
+            merger = Merger(conn, fake_client, vec_settings)
+            merger.backfill()
+            fake_client.embed_calls = 0
+
+            # 首次出现变体：计算向量并调 1 次 LLM 复核
+            m1 = conn.execute(
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, topic, status, created_at) "
+                "VALUES(?, 1, 1, '简单自我介绍一下', 'nontech', 'pending', '2026-12-07T00:00:00+00:00')",
+                (post_id,),
+            ).lastrowid
+            action1, got1 = merger.resolve(
+                "简单自我介绍一下", None, m1, "template", self.group_id
+            )
+            self.assertEqual((action1, got1), ("attached", kp_id))
+            self.assertEqual(fake_client.embed_calls, 1)
+            self.assertEqual(fake_client.chat_calls, 1)
+
+            alias_row = conn.execute(
+                "SELECT owner_kp_id, front_md, merge_action_id, embed_dim, embedding "
+                "FROM kp_alias WHERE front_norm = '简单自我介绍一下' AND group_id = ?",
+                (self.group_id,),
+            ).fetchone()
+            self.assertIsNotNone(alias_row)
+            self.assertEqual(alias_row["owner_kp_id"], kp_id)
+            self.assertIsNone(alias_row["merge_action_id"])
+            self.assertEqual(alias_row["embed_dim"], 4)
+            self.assertIsNotNone(alias_row["embedding"])
+
+            # 再次出现同一变体：直接命中别名表，不调 embed、不调 LLM
+            m2 = conn.execute(
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, topic, status, created_at) "
+                "VALUES(?, 2, 2, '简单自我介绍一下', 'nontech', 'pending', '2026-12-07T00:00:00+00:00')",
+                (post_id,),
+            ).lastrowid
+            action2, got2 = merger.resolve(
+                "简单自我介绍一下", None, m2, "template", self.group_id
+            )
+            self.assertEqual((action2, got2), ("attached", kp_id))
+            self.assertEqual(fake_client.embed_calls, 1)
+            self.assertEqual(fake_client.chat_calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

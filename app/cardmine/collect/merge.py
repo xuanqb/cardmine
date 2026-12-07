@@ -410,6 +410,15 @@ class Merger:
                 if ai_reason:
                     reason = f"{reason}；{ai_reason}" if hit["alias"] else ai_reason
                 if same:
+                    aliases.record_auto_alias(
+                        self.conn,
+                        kp_id,
+                        front,
+                        module_id=module_id,
+                        group_id=group_id,
+                        vector=vector,
+                        dim=self.dim,
+                    )
                     return "attached", kp_id
             if best_middle is None:
                 best_middle = (kp_id, score, reason)

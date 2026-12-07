@@ -116,6 +116,59 @@ def record_merge(conn, action_id: int, survivor_id: int, sources) -> None:
         )
 
 
+def record_auto_alias(
+    conn,
+    owner_kp_id: int,
+    front_md: str,
+    module_id: int | None = None,
+    group_id: int | None = None,
+    vector: list[float] | None = None,
+    dim: int | None = None,
+) -> None:
+    """将切题时经 AI 复核自动挂靠的问法沉淀为别名，避免后续同问法重复调用 LLM。"""
+    text = (front_md or "").strip()
+    if not text:
+        return
+    front_norm = normalize_front(text)
+    if not front_norm:
+        return
+
+    blob = _blob(vector) if vector and dim and len(vector) == dim else None
+    embed_dim = dim if blob is not None else None
+
+    existing = conn.execute(
+        "SELECT id, owner_kp_id FROM kp_alias WHERE front_norm = ? AND group_id IS ?",
+        (front_norm, group_id),
+    ).fetchone()
+    if existing is not None:
+        if resolve_owner(conn, existing["owner_kp_id"]) is not None:
+            return
+        conn.execute(
+            "UPDATE kp_alias SET owner_kp_id = ?, front_md = ?, module_id = ?, "
+            "group_id = ?, merge_action_id = NULL, embed_dim = ?, embedding = ? "
+            "WHERE id = ?",
+            (owner_kp_id, text, module_id, group_id, embed_dim, blob, existing["id"]),
+        )
+        return
+
+    conn.execute(
+        "INSERT INTO kp_alias"
+        "(owner_kp_id, front_md, front_norm, module_id, group_id, "
+        " merge_action_id, embed_dim, embedding, created_at) "
+        "VALUES(?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+        (
+            owner_kp_id,
+            text,
+            front_norm,
+            module_id,
+            group_id,
+            embed_dim,
+            blob,
+            utc_now(),
+        ),
+    )
+
+
 def remove_merge(conn, action_id: int) -> None:
     """撤销合并时删除该次合并产生的别名和合并链。"""
     conn.execute("DELETE FROM kp_alias WHERE merge_action_id = ?", (action_id,))
