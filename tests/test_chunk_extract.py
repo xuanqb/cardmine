@@ -539,6 +539,45 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
             self.assertEqual(fake_client.embed_calls, 1)
             self.assertEqual(fake_client.chat_calls, 1)
 
+    def test_dedup_chunk_mentions_normalizes_punctuation_and_casing(self):
+        from cardmine.collect.extract import normalize_mentions
+        from cardmine.collect.service import _dedup_chunk_mentions
+
+        raw = normalize_mentions(
+            {
+                "mentions": [
+                    {
+                        "question": "有 6 个作业如何调度？",
+                        "topic": "tech",
+                        "subtype": None,
+                        "section": "三面",
+                        "context": "",
+                        "module": "Backend/Java",
+                    },
+                    {
+                        "question": "有6个作业如何调度?",
+                        "topic": "tech",
+                        "subtype": None,
+                        "section": "算法环节",
+                        "context": "",
+                        "module": "Backend/Java",
+                    },
+                ]
+            },
+            unit_no=0,
+        )
+        self.assertEqual(len(raw), 1)
+
+        deduped = _dedup_chunk_mentions(
+            [
+                {"question": "Redis 持久化方式？", "unit_no": 0},
+                {"question": "redis 持久化方式?", "unit_no": 0},
+                {"question": "redis 持久化方式?", "unit_no": 1},
+            ]
+        )
+        self.assertEqual(len(deduped), 2)
+        self.assertEqual([item["unit_no"] for item in deduped], [0, 1])
+
 
 if __name__ == "__main__":
     unittest.main()

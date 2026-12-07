@@ -14,6 +14,7 @@ from .. import groups
 from ..ai import AIClient, AIError
 from ..anki import push_targets
 from ..db import connect, utc_now
+from ..importer.textfmt import normalize_front
 from .chunk import ChunkLimitError, MAX_INPUT_CHARS, build_extract_chunks
 from .clean import clean_post
 from .extract import extract_mentions
@@ -157,7 +158,8 @@ def _dedup_chunk_mentions(mentions: list[dict]) -> list[dict]:
         question = str(item.get("question") or "").strip()
         if len(question) < 2:
             continue
-        key = (unit_no, re.sub(r"\s+", "", question))
+        norm = normalize_front(question) or re.sub(r"\s+", "", question)
+        key = (unit_no, norm)
         if key in seen:
             continue
         seen.add(key)
