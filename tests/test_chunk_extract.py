@@ -1,0 +1,459 @@
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+from cardmine import config, db  # noqa: E402
+from cardmine.ai import AIError  # noqa: E402
+from cardmine.api.collect import list_posts  # noqa: E402
+from cardmine.api.settings import SettingsIn, load_settings, update_settings  # noqa: E402
+from cardmine.collect.chunk import (  # noqa: E402
+    CHUNK_MAX_ITEMS,
+    MAX_CHUNKS,
+    MAX_INPUT_CHARS,
+    ChunkLimitError,
+    build_extract_chunks,
+)
+from cardmine.collect.extract import extract_mentions  # noqa: E402
+from cardmine.collect.merge import Merger  # noqa: E402
+from cardmine.collect.service import (  # noqa: E402
+    FetchReport,
+    _manual_client,
+    _process_post,
+    retry_post,
+)
+from cardmine.review import split_card  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+
+
+SETTINGS = {
+    "ai_base_url": "http://127.0.0.1:1/v1",
+    "ai_api_key": "test",
+    "ai_chat_model": "test",
+    "ai_disable_thinking": True,
+    "ai_thinking_param_mode": "reasoning_effort_none",
+    "ai_embedding_model": "",
+    "ai_embedding_base_url": "",
+    "ai_embedding_api_key": "",
+    "dup_high_threshold": 0.9,
+    "dup_low_threshold": 0.8,
+    "ai_embedding_dim": 4,
+}
+
+
+class ChunkSplitterTest(unittest.TestCase):
+    def test_single_post_splits_by_section_and_density(self):
+        lines = ["一面："]
+        lines.extend(f"- 一面问题 {i}？" for i in range(1, 16))
+        lines.append("二面：")
+        lines.extend(f"- 二面问题 {i}？" for i in range(1, 6))
+        lines.append("三面：")
+        lines.extend(f"- 三面问题 {i}？" for i in range(1, 15))
+
+        chunks = build_extract_chunks("\n".join(lines))
+
+        self.assertEqual(len(chunks), 5)
+        self.assertTrue(all(chunk.unit_no == 0 for chunk in chunks))
+        self.assertEqual(
+            [chunk.section for chunk in chunks],
+            ["一面", "一面", "二面", "三面", "三面"],
+        )
+        # 一面第 1 块上限 12 条，第 2 块继承同 section 的只读上文
+        self.assertEqual(len(chunks[0].body.splitlines()), CHUNK_MAX_ITEMS)
+        self.assertEqual(chunks[0].overlap_prefix, "")
+        self.assertIn("一面问题 12", chunks[1].overlap_prefix)
+        # 切换 section 不带入上一轮次的上文
+        self.assertEqual(chunks[2].overlap_prefix, "")
+        self.assertEqual(chunks[3].overlap_prefix, "")
+        self.assertIn("三面问题 12", chunks[4].overlap_prefix)
+
+    def test_compilation_units_and_single_header_guard(self):
+        single = "面经 01\n- 问题 A\n- 问题 B"
+        single_chunks = build_extract_chunks(single)
+        self.assertEqual(len(single_chunks), 1)
+        self.assertEqual(single_chunks[0].unit_no, 0)
+
+        compilation = "\n".join(
+            [
+                "面经 01",
+                "面试岗位：后端",
+                "- Redis 持久化机制？",
+                "- MySQL 索引？",
+                "面经 02",
+                "面试岗位：后端",
+                "- Redis 持久化机制？",
+                "- 线程池参数？",
+            ]
+        )
+        comp_chunks = build_extract_chunks(compilation)
+        self.assertEqual(len(comp_chunks), 2)
+        self.assertEqual([c.unit_no for c in comp_chunks], [1, 2])
+        self.assertEqual(comp_chunks[0].unit_title, "面经 01")
+        self.assertEqual(comp_chunks[1].unit_title, "面经 02")
+        self.assertEqual(comp_chunks[1].overlap_prefix, "")
+
+    def test_indented_subitems_stay_bound_to_parent(self):
+        lines = []
+        for i in range(1, 14):
+            lines.append(f"- 主问题 {i}")
+            lines.append(f"  - 追问 {i}.1")
+            lines.append(f"  - 追问 {i}.2")
+
+        chunks = build_extract_chunks("\n".join(lines))
+        self.assertEqual(len(chunks), 2)
+        self.assertIn("主问题 12\n  - 追问 12.1\n  - 追问 12.2", chunks[0].body)
+        self.assertTrue(chunks[1].body.startswith("- 主问题 13"))
+
+    def test_limits_chars_and_chunk_count(self):
+        with self.assertRaises(ChunkLimitError):
+            build_extract_chunks("x" * (MAX_INPUT_CHARS + 1))
+
+        too_many_lines = "\n".join(f"- 问题 {i}？" for i in range(MAX_CHUNKS * CHUNK_MAX_ITEMS + 1))
+        with self.assertRaises(ChunkLimitError):
+            build_extract_chunks(too_many_lines)
+
+    def test_extract_mentions_builds_meta_context_target_and_max_tokens(self):
+        chunk = build_extract_chunks(
+            "一面：\n" + "\n".join(f"- 问题 {i}？" for i in range(1, 15))
+        )[1]
+        captured = {}
+
+        class FakeClient:
+            def chat_json(self, system, user, **kwargs):
+                captured["user"] = user
+                captured["kwargs"] = kwargs
+                return {
+                    "mentions": [
+                        {
+                            "question": "问题 13 是什么？",
+                            "topic": "tech",
+                            "subtype": None,
+                            "section": "",
+                            "context": "",
+                            "module": "Backend/Java",
+                        }
+                    ]
+                }
+
+        items = extract_mentions(
+            FakeClient(),
+            {"title": "字节面经", "author": "测试"},
+            ["Backend/Java"],
+            "Backend",
+            chunk=chunk,
+        )
+        self.assertEqual(captured["kwargs"]["max_tokens"], 8192)
+        self.assertIn("<meta>", captured["user"])
+        self.assertIn("<context_readonly>", captured["user"])
+        self.assertIn("<target>", captured["user"])
+        self.assertIn("问题 12", captured["user"])
+        self.assertEqual(items[0]["unit_no"], 0)
+
+
+class CheckpointAndUnitNoTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        data_dir = Path(self.tmp.name)
+        self._saved = (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.MEDIA_DIR,
+            config.BACKUP_DIR,
+        )
+        config.DATA_DIR = data_dir
+        config.DB_PATH = data_dir / "cardmine.db"
+        config.MEDIA_DIR = data_dir / "media"
+        config.BACKUP_DIR = data_dir / "backups"
+        self.addCleanup(self._restore_config)
+        db.init_db()
+        with closing(db.connect()) as conn, conn:
+            self.group_id = conn.execute(
+                "INSERT INTO module(parent_id, name, path) "
+                "VALUES(NULL, 'Backend', 'Backend')"
+            ).lastrowid
+            self.feed_id = conn.execute(
+                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
+                "VALUES('https://example.com/rss', '牛客', 1, 60, ?)",
+                (self.group_id,),
+            ).lastrowid
+        sleep_patcher = mock.patch("cardmine.collect.service.time.sleep")
+        sleep_patcher.start()
+        self.addCleanup(sleep_patcher.stop)
+
+    def _restore_config(self):
+        (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.MEDIA_DIR,
+            config.BACKUP_DIR,
+        ) = self._saved
+
+    def _insert_post(self, title: str, clean_md: str) -> int:
+        with closing(db.connect()) as conn, conn:
+            return int(
+                conn.execute(
+                    "INSERT INTO post(guid, feed_id, title, clean_md, fetched_at, ai_status) "
+                    "VALUES(?, ?, ?, ?, '2026-12-07T00:00:00+00:00', 'pending')",
+                    (f"guid-{title}-{len(clean_md)}", self.feed_id, title, clean_md),
+                ).lastrowid
+            )
+
+    def test_checkpoint_resumes_from_failed_chunk_without_recomputing_done(self):
+        clean_md = "一面：\n" + "\n".join(f"- 一面问题 {i}？" for i in range(1, 16))
+        post_id = self._insert_post("字节一面", clean_md)
+        calls: list[int] = []
+
+        def first_run(client, post, module_paths, group_path=None, chunk=None):
+            calls.append(chunk.chunk_index)
+            if chunk.chunk_index == 1:
+                raise AIError("chunk 1 boom")
+            return [
+                {
+                    "question": "一面问题 1？",
+                    "topic": "tech",
+                    "subtype": None,
+                    "section": "一面",
+                    "context": None,
+                    "module": "Backend/Java",
+                    "unit_no": chunk.unit_no,
+                }
+            ]
+
+        client = _manual_client(SETTINGS)
+        self.assertTrue(client.disable_thinking)
+        self.assertEqual(client.thinking_param_mode, "reasoning_effort_none")
+
+        with (
+            mock.patch("cardmine.collect.service.extract_mentions", side_effect=first_run),
+            closing(db.connect()) as conn,
+        ):
+            merger = Merger(conn, client, SETTINGS)
+            _process_post(conn, merger, client, post_id, FetchReport())
+
+            post_row = conn.execute(
+                "SELECT ai_status, ai_attempts, ai_error FROM post WHERE id = ?",
+                (post_id,),
+            ).fetchone()
+            self.assertEqual(post_row["ai_status"], "failed")
+            self.assertEqual(post_row["ai_attempts"], 1)
+            self.assertIn("分块 2/2 失败", post_row["ai_error"])
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) AS v FROM mention WHERE post_id = ?", (post_id,)
+                ).fetchone()["v"],
+                0,
+            )
+            chunk_rows = conn.execute(
+                "SELECT chunk_index, status FROM extract_chunk WHERE post_id = ? ORDER BY chunk_index",
+                (post_id,),
+            ).fetchall()
+            self.assertEqual(
+                [(r["chunk_index"], r["status"]) for r in chunk_rows],
+                [(0, "done"), (1, "failed")],
+            )
+
+        calls.clear()
+
+        def second_run(client, post, module_paths, group_path=None, chunk=None):
+            calls.append(chunk.chunk_index)
+            return [
+                {
+                    "question": "一面问题 13？",
+                    "topic": "tech",
+                    "subtype": None,
+                    "section": "一面",
+                    "context": None,
+                    "module": "Backend/Java",
+                    "unit_no": chunk.unit_no,
+                }
+            ]
+
+        with mock.patch("cardmine.collect.service.extract_mentions", side_effect=second_run):
+            result = retry_post(SETTINGS, post_id)
+
+        # chunk 0 已缓存 done，只跑了 chunk 1
+        self.assertEqual(calls, [1])
+        self.assertEqual(result["mentions"], 2)
+        with closing(db.connect()) as conn:
+            post_row = conn.execute(
+                "SELECT ai_status, ai_error, ai_attempts FROM post WHERE id = ?",
+                (post_id,),
+            ).fetchone()
+            self.assertEqual(post_row["ai_status"], "done")
+            self.assertIsNone(post_row["ai_error"])
+            self.assertEqual(post_row["ai_attempts"], 0)
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) AS v FROM extract_chunk WHERE post_id = ?",
+                    (post_id,),
+                ).fetchone()["v"],
+                0,
+            )
+
+    def test_compilation_allows_same_question_across_units_and_keeps_split_units(self):
+        clean_md = "\n".join(
+            [
+                "面经 01",
+                "- Redis 持久化有哪些方式？",
+                "面经 02",
+                "- Redis 持久化有哪些方式？",
+                "- A、B 分别是什么？",
+            ]
+        )
+        post_id = self._insert_post("快手合集", clean_md)
+
+        def fake_extract(client, post, module_paths, group_path=None, chunk=None):
+            if chunk.unit_no == 1:
+                return [
+                    {
+                        "question": "Redis 持久化有哪些方式？",
+                        "topic": "tech",
+                        "subtype": None,
+                        "section": "",
+                        "context": None,
+                        "module": "Backend/Redis",
+                        "unit_no": 1,
+                    },
+                    {
+                        "question": "Redis 持久化有哪些方式？",
+                        "topic": "tech",
+                        "subtype": None,
+                        "section": "",
+                        "context": None,
+                        "module": "Backend/Redis",
+                        "unit_no": 1,
+                    },
+                ]
+            return [
+                {
+                    "question": "Redis 持久化有哪些方式？",
+                    "topic": "tech",
+                    "subtype": None,
+                    "section": "",
+                    "context": None,
+                    "module": "Backend/Redis",
+                    "unit_no": 2,
+                },
+                {
+                    "question": "A、B 分别是什么？",
+                    "topic": "tech",
+                    "subtype": None,
+                    "section": "",
+                    "context": None,
+                    "module": "Backend/Redis",
+                    "unit_no": 2,
+                },
+            ]
+
+        with mock.patch("cardmine.collect.service.extract_mentions", side_effect=fake_extract):
+            result = retry_post(SETTINGS, post_id)
+
+        self.assertEqual(result["mentions"], 3)
+        posts_resp = list_posts()
+        self.assertEqual(posts_resp["items"][0]["mentions"], 3)
+
+        with closing(db.connect()) as conn:
+            redis_kp = conn.execute(
+                "SELECT id FROM knowledge_point WHERE front_md = 'Redis 持久化有哪些方式？'"
+            ).fetchone()
+            self.assertIsNotNone(redis_kp)
+            mention_units = [
+                row["unit_no"]
+                for row in conn.execute(
+                    "SELECT unit_no FROM mention WHERE kp_id = ? ORDER BY unit_no",
+                    (redis_kp["id"],),
+                ).fetchall()
+            ]
+            self.assertEqual(mention_units, [1, 2])
+
+            compound_kp = conn.execute(
+                "SELECT id FROM knowledge_point WHERE front_md = 'A、B 分别是什么？'"
+            ).fetchone()
+
+        # 拆卡复制提及也要兼容 unit_no
+        split_card(
+            compound_kp["id"],
+            [
+                {"front_md": "A 是什么？", "back_md": ""},
+                {"front_md": "B 是什么？", "back_md": ""},
+            ],
+        )
+
+    def test_settings_validates_thinking_param_mode(self):
+        updated = update_settings(SettingsIn(ai_thinking_param_mode="thinking_disabled"))
+        self.assertEqual(updated["ai_thinking_param_mode"], "thinking_disabled")
+        self.assertEqual(load_settings()["ai_thinking_param_mode"], "thinking_disabled")
+        with self.assertRaises(HTTPException) as ctx:
+            update_settings(SettingsIn(ai_thinking_param_mode="invalid_mode"))
+        self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_migration_018_upgrades_existing_mentions_and_indexes(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as mig_tmp:
+            old_db = Path(mig_tmp) / "v17.db"
+            saved_db = config.DB_PATH
+            config.DB_PATH = old_db
+            try:
+                conn = sqlite3.connect(old_db)
+                for path in sorted(db.MIGRATIONS_DIR.glob("*.sql")):
+                    version = int(path.name.split("_", 1)[0])
+                    if version <= 17:
+                        conn.executescript(
+                            f"BEGIN;\n{path.read_text(encoding='utf-8')}\n"
+                            f"PRAGMA user_version = {version};\nCOMMIT;"
+                        )
+                feed_id = conn.execute(
+                    "INSERT INTO feed(url, name, enabled, interval_minutes) "
+                    "VALUES('https://e.com/rss', 'RSS', 1, 60)"
+                ).lastrowid
+                post_id = conn.execute(
+                    "INSERT INTO post(guid, feed_id, title, fetched_at) "
+                    "VALUES('g1', ?, 'T', '2026-12-01T00:00:00+00:00')",
+                    (feed_id,),
+                ).lastrowid
+                kp_id = conn.execute(
+                    "INSERT INTO knowledge_point(front_md, back_md, front_norm, created_at, updated_at) "
+                    "VALUES('Q1', '', 'q1', '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00')"
+                ).lastrowid
+                conn.execute(
+                    "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
+                    "VALUES(?, 1, 'Q1', 'tech', ?, 'attached', '2026-12-01T00:00:00+00:00')",
+                    (post_id, kp_id),
+                )
+                conn.commit()
+                conn.close()
+
+                db.init_db()
+                db.init_db()
+
+                with closing(db.connect()) as check:
+                    self.assertEqual(
+                        check.execute("PRAGMA user_version").fetchone()[0], 18
+                    )
+                    row = check.execute("SELECT unit_no FROM mention").fetchone()
+                    self.assertEqual(row["unit_no"], 0)
+                    # 允许同一 post_id、同一 raw_text、同一 kp_id 在不同 unit_no 共存
+                    check.execute(
+                        "INSERT INTO mention(post_id, unit_no, seq, raw_text, topic, kp_id, status, created_at) "
+                        "VALUES(?, 1, 2, 'Q1', 'tech', ?, 'attached', '2026-12-01T00:00:00+00:00')",
+                        (post_id, kp_id),
+                    )
+                    with self.assertRaises(sqlite3.IntegrityError):
+                        check.execute(
+                            "INSERT INTO mention(post_id, unit_no, seq, raw_text, topic, kp_id, status, created_at) "
+                            "VALUES(?, 1, 3, 'Q1', 'tech', ?, 'attached', '2026-12-01T00:00:00+00:00')",
+                            (post_id, kp_id),
+                        )
+            finally:
+                config.DB_PATH = saved_db
+
+
+if __name__ == "__main__":
+    unittest.main()

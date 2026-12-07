@@ -22,8 +22,9 @@ BLOCK_TAGS = {
 }
 SKIP_TAGS = {"script", "style"}
 SECTION_RE = re.compile(
-    r"^(?:#+\s*)?(一面|二面|三面|四面|五面|终面|HR面|hr面|部门|岗位|时长|算法环节|笔试)"
-    r"\s*[:：]?\s*(.*)$"
+    r"^(?:#+\s*)?(?:\*\*)?"
+    r"(一面|二面|三面|四面|五面|终面|总监面|HR面|hr面|技术面|项目拷打|部门|岗位|时长|算法环节|笔试)"
+    r"(?:\*\*)?\s*[:：]?\s*(.*)$"
 )
 _SPACE_RE = re.compile(r"[ \t\u00a0]+")
 _BLANK_RE = re.compile(r"\n{3,}")

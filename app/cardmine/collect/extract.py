@@ -2,14 +2,14 @@
 
 import re
 
-from ..ai import AIClient, AIError
+from ..ai import AIClient
+from .chunk import MAX_INPUT_CHARS, ExtractChunkSpec
 from .clean import SECTION_RE
 
-MAX_INPUT_CHARS = 16000
 TOPICS = {"tech", "algo", "nontech"}
 SUBTYPES = {"template", "personal"}
 
-SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇面经正文与已有模块列表，请抽取其中所有真正的面试问题。
+SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇面经正文（或切分片段）与已有模块列表，请抽取其中所有真正的面试问题。
 
 规则：
 1. 只抽取面试官提出的问题或明确要求考察的点；过滤抒情、致谢、自述、公司评价等非提问内容。
@@ -20,13 +20,14 @@ SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇�
    - 长场景题保留完整场景作为前提，但只问一个考点；出现两个独立问句（「是否会……？如何解决？」）要拆成两条。
 4. topic 取值：tech（技术知识点）、algo（算法题）、nontech（非技术题）。
 5. nontech 必须给出 subtype：template（自我介绍、优缺点、职业规划、为什么选择我们等通用模板题）或 personal（介绍你的项目、项目难点等个性化经历题）；其它 topic 的 subtype 为 null。
-6. section 为该问题所属环节（一面/二面/三面/HR面/部门/岗位/时长/算法环节），无法判断时为空字符串。
-7. context 摘录面经中该问题附近的原句（最多 2 句），用于补答案时参考。
+6. section 为该问题所属环节（一面/二面/三面/终面/总监面/HR面/技术面/项目拷打/部门/岗位/时长/算法环节/笔试），无法判断时为空字符串。
+7. context 仅在问题脱离原文会产生歧义（如依赖前文场景、代词或具体参数）时摘录精简语境（限 50 字以内）；独立概念题置为空字符串。
 8. module 优先从给定模块列表中选择最合适的路径；确实没有合适模块时，只能在「目标组」内新建子路径，且必须以目标组路径开头，禁止创建新的顶层模块或跨组。路径最多 3 级，用 / 分隔，例如 <目标组路径>/AI应用/大模型应用。
-9. 同一篇面经中语义相同的问题只输出一次。
+9. 若输入包含 <context_readonly> 与 <target> 标签，只从 <target> 中抽取问题；<context_readonly> 仅用于补全代词指代或场景前提，严禁抽取其中的题目。
+10. 当前片段内语义相同的问题只输出一次。
 
 只输出 JSON，格式：
-{"mentions":[{"question":"...","topic":"tech","subtype":null,"section":"一面","context":"...","module":"<目标组路径>/MySQL"}]}"""
+{"mentions":[{"question":"...","topic":"tech","subtype":null,"section":"一面","context":"","module":"<目标组路径>/MySQL"}]}"""
 
 EXTRACT_SCHEMA = {
     "type": "object",
@@ -82,7 +83,7 @@ def _sanitize_section(value) -> str | None:
     return value[:20]
 
 
-def normalize_mentions(payload: dict) -> list[dict]:
+def normalize_mentions(payload: dict, unit_no: int = 0) -> list[dict]:
     raw = payload.get("mentions") if isinstance(payload, dict) else None
     if not isinstance(raw, list):
         return []
@@ -116,11 +117,48 @@ def normalize_mentions(payload: dict) -> list[dict]:
                 "topic": topic,
                 "subtype": subtype,
                 "section": _sanitize_section(item.get("section")),
-                "context": str(item.get("context") or "").strip()[:1000] or None,
+                "context": str(item.get("context") or "").strip()[:300] or None,
                 "module": _sanitize_module(item.get("module")),
+                "unit_no": int(unit_no or 0),
             }
         )
     return mentions
+
+
+def _build_extract_user_prompt(
+    post: dict,
+    module_paths: list[str],
+    group_path: str | None,
+    chunk: ExtractChunkSpec | None,
+) -> str:
+    modules_text = "\n".join(f"- {path}" for path in module_paths[:80])
+    if chunk is None:
+        text = (post.get("clean_md") or "")[:MAX_INPUT_CHARS]
+        return (
+            f"标题：{post.get('title') or ''}\n"
+            f"作者：{post.get('author') or ''}\n"
+            f"目标组：{group_path or '未分组'}\n"
+            f"已有模块：\n{modules_text}\n\n"
+            f"面经正文：\n{text}"
+        )
+
+    return (
+        "<meta>\n"
+        f"标题：{post.get('title') or ''}\n"
+        f"作者：{post.get('author') or ''}\n"
+        f"目标组：{group_path or '未分组'}\n"
+        f"子篇：{chunk.unit_title or '单篇'}\n"
+        f"当前环节：{chunk.section or '未知'}\n"
+        f"已有模块：\n{modules_text}\n"
+        "</meta>\n\n"
+        "<context_readonly>\n"
+        "（以下上文仅用于补全当前片段中的代词指代或场景前提，严禁从中抽取题目）\n"
+        f"{chunk.overlap_prefix or '（无）'}\n"
+        "</context_readonly>\n\n"
+        "<target>\n"
+        f"{chunk.body}\n"
+        "</target>"
+    )
 
 
 def extract_mentions(
@@ -128,23 +166,22 @@ def extract_mentions(
     post: dict,
     module_paths: list[str],
     group_path: str | None = None,
+    chunk: ExtractChunkSpec | None = None,
 ) -> list[dict]:
-    text = (post.get("clean_md") or "")[:MAX_INPUT_CHARS]
-    if not text:
+    if chunk is None:
+        text = (post.get("clean_md") or "")[:MAX_INPUT_CHARS]
+        if not text.strip():
+            return []
+    elif not chunk.body.strip():
         return []
 
-    user = (
-        f"标题：{post.get('title') or ''}\n"
-        f"作者：{post.get('author') or ''}\n"
-        f"目标组：{group_path or '未分组'}\n"
-        f"已有模块：\n" + "\n".join(f"- {path}" for path in module_paths[:80]) + "\n\n"
-        f"面经正文：\n{text}"
-    )
+    user = _build_extract_user_prompt(post, module_paths, group_path, chunk)
     payload = client.chat_json(
         SYSTEM_PROMPT,
         user,
         schema=EXTRACT_SCHEMA,
         schema_name="mentions",
         timeout=300,
+        max_tokens=8192,
     )
-    return normalize_mentions(payload)
+    return normalize_mentions(payload, unit_no=chunk.unit_no if chunk else 0)

@@ -780,22 +780,25 @@ SPLIT_MAX_ITEMS = 10
 
 
 def _copy_mentions(conn, mentions: list[dict], kp_id: int) -> list[int]:
-    """把原卡的提及复制到目标卡；同一句话在同一张卡上只保留一条。"""
+    """把原卡的提及复制到目标卡；同一子篇的同一句话在同一张卡上只保留一条。"""
     created: list[int] = []
     for row in mentions:
+        unit_no = int(row.get("unit_no") or 0)
         exists = conn.execute(
-            "SELECT 1 FROM mention WHERE post_id = ? AND raw_text = ? AND kp_id = ?",
-            (row["post_id"], row["raw_text"], kp_id),
+            "SELECT 1 FROM mention WHERE post_id = ? AND unit_no = ? "
+            "AND raw_text = ? AND kp_id = ?",
+            (row["post_id"], unit_no, row["raw_text"], kp_id),
         ).fetchone()
         if exists is not None:
             continue
         cursor = conn.execute(
             "INSERT INTO mention"
-            "(post_id, seq, raw_text, context_md, section, topic, subtype, "
+            "(post_id, unit_no, seq, raw_text, context_md, section, topic, subtype, "
             " kp_id, status, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'attached', ?)",
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'attached', ?)",
             (
                 row["post_id"],
+                unit_no,
                 row["seq"],
                 row["raw_text"],
                 row["context_md"],

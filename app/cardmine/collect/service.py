@@ -1,5 +1,8 @@
 """采集流程：抓取 RSS → 清洗 → AI 切题 → 归并 → 自动推送。"""
 
+import hashlib
+import json
+import re
 import threading
 import time
 import uuid
@@ -11,8 +14,9 @@ from .. import groups
 from ..ai import AIClient, AIError
 from ..anki import push_targets
 from ..db import connect, utc_now
+from .chunk import ChunkLimitError, MAX_INPUT_CHARS, build_extract_chunks
 from .clean import clean_post
-from .extract import MAX_INPUT_CHARS, extract_mentions
+from .extract import extract_mentions
 from .merge import Merger, drop_vectors, ensure_module
 from .rss import FeedError, fetch_feed
 
@@ -98,7 +102,7 @@ def _insert_post(conn, feed_url: str, item) -> int:
     return cursor.lastrowid
 
 
-def _ai_client(settings: dict) -> AIClient:
+def _build_chat_client(settings: dict) -> AIClient:
     return AIClient(
         settings.get("ai_base_url", ""),
         settings.get("ai_api_key", ""),
@@ -107,7 +111,14 @@ def _ai_client(settings: dict) -> AIClient:
         settings.get("ai_embedding_base_url", ""),
         settings.get("ai_embedding_api_key", ""),
         disable_thinking=bool(settings.get("ai_disable_thinking", True)),
+        thinking_param_mode=str(
+            settings.get("ai_thinking_param_mode") or "chat_template_kwargs"
+        ),
     )
+
+
+def _ai_client(settings: dict) -> AIClient:
+    return _build_chat_client(settings)
 
 
 def _mark_ai_failure(conn, post_id: int, message: str) -> None:
@@ -136,6 +147,154 @@ def _post_seen(conn, feed_url: str, item) -> bool:
         ).fetchone()
         is not None
     )
+
+
+def _dedup_chunk_mentions(mentions: list[dict]) -> list[dict]:
+    seen: set[tuple[int, str]] = set()
+    merged: list[dict] = []
+    for item in mentions:
+        unit_no = int(item.get("unit_no") or 0)
+        question = str(item.get("question") or "").strip()
+        if len(question) < 2:
+            continue
+        key = (unit_no, re.sub(r"\s+", "", question))
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append({**item, "unit_no": unit_no})
+    return merged
+
+
+def _extract_chunk_with_retry(
+    client: AIClient,
+    post_dict: dict,
+    module_paths: list[str],
+    group_path: str | None,
+    chunk,
+) -> list[dict]:
+    for attempt in range(2):
+        try:
+            return extract_mentions(
+                client,
+                post_dict,
+                module_paths,
+                group_path,
+                chunk=chunk,
+            )
+        except AIError as exc:
+            if (
+                attempt == 0
+                and not isinstance(exc, ChunkLimitError)
+                and "finish_reason=length" not in str(exc)
+            ):
+                time.sleep(0.5)
+                continue
+            raise
+    return []
+
+
+def _extract_with_checkpoints(
+    conn,
+    client: AIClient,
+    post_id: int,
+    post_dict: dict,
+    module_paths: list[str],
+    group_path: str | None,
+    progress: Progress | None,
+) -> list[dict]:
+    clean_md = post_dict.get("clean_md") or ""
+    chunks = build_extract_chunks(clean_md)
+    if not chunks:
+        conn.execute("DELETE FROM extract_chunk WHERE post_id = ?", (post_id,))
+        conn.commit()
+        return []
+
+    content_hash = hashlib.sha256(clean_md.encode("utf-8")).hexdigest()
+    now = utc_now()
+    conn.execute(
+        "DELETE FROM extract_chunk WHERE post_id = ? AND content_hash != ?",
+        (post_id, content_hash),
+    )
+    existing_rows = {
+        int(row["chunk_index"]): row
+        for row in conn.execute(
+            "SELECT chunk_index, status, result_json FROM extract_chunk "
+            "WHERE post_id = ? AND content_hash = ?",
+            (post_id, content_hash),
+        ).fetchall()
+    }
+    for chunk in chunks:
+        if chunk.chunk_index not in existing_rows:
+            conn.execute(
+                "INSERT INTO extract_chunk"
+                "(post_id, content_hash, chunk_index, unit_no, section, status, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, 'pending', ?)",
+                (
+                    post_id,
+                    content_hash,
+                    chunk.chunk_index,
+                    chunk.unit_no,
+                    chunk.section or None,
+                    now,
+                ),
+            )
+    conn.commit()
+
+    all_mentions: list[dict] = []
+    total = len(chunks)
+    for pos, chunk in enumerate(chunks):
+        _notify(progress, "AI 切题", pos, total)
+        row = existing_rows.get(chunk.chunk_index)
+        if row is not None and row["status"] == "done" and row["result_json"] is not None:
+            try:
+                cached = json.loads(row["result_json"])
+                if isinstance(cached, list):
+                    all_mentions.extend(cached)
+                    continue
+            except json.JSONDecodeError:
+                pass
+
+        try:
+            chunk_mentions = _extract_chunk_with_retry(
+                client, post_dict, module_paths, group_path, chunk
+            )
+        except AIError as exc:
+            conn.execute(
+                "UPDATE extract_chunk SET status = 'failed', error_msg = ?, "
+                "attempts = attempts + 1, updated_at = ? "
+                "WHERE post_id = ? AND content_hash = ? AND chunk_index = ?",
+                (str(exc)[:500], utc_now(), post_id, content_hash, chunk.chunk_index),
+            )
+            conn.commit()
+            if total == 1:
+                raise
+            raise AIError(f"分块 {chunk.chunk_index + 1}/{total} 失败: {exc}") from exc
+
+        normalized_items = []
+        for item in chunk_mentions:
+            normalized = dict(item)
+            normalized["unit_no"] = int(normalized.get("unit_no", chunk.unit_no) or chunk.unit_no)
+            if not normalized.get("section") and chunk.section:
+                normalized["section"] = chunk.section
+            normalized_items.append(normalized)
+
+        conn.execute(
+            "UPDATE extract_chunk SET status = 'done', result_json = ?, error_msg = NULL, "
+            "attempts = attempts + 1, updated_at = ? "
+            "WHERE post_id = ? AND content_hash = ? AND chunk_index = ?",
+            (
+                json.dumps(normalized_items, ensure_ascii=False),
+                utc_now(),
+                post_id,
+                content_hash,
+                chunk.chunk_index,
+            ),
+        )
+        conn.commit()
+        all_mentions.extend(normalized_items)
+
+    _notify(progress, "AI 切题", total, total)
+    return _dedup_chunk_mentions(all_mentions)
 
 
 def _process_post(
@@ -173,11 +332,14 @@ def _process_post(
     ]
     _notify(progress, "AI 切题", 0, 1)
     try:
-        mentions = extract_mentions(
+        mentions = _extract_with_checkpoints(
+            conn,
             client,
+            post_id,
             dict(post),
             module_paths,
             group["path"] if group is not None else None,
+            progress,
         )
     except AIError as exc:
         _mark_ai_failure(conn, post_id, str(exc))
@@ -185,7 +347,6 @@ def _process_post(
         report.ai_failed += 1
         report.errors.append(f"面经 {post_id}: {exc}")
         return []
-    _notify(progress, "AI 切题", 1, 1)
 
     conn.execute("DELETE FROM mention WHERE post_id = ?", (post_id,))
     report.processed_posts += 1
@@ -197,6 +358,7 @@ def _process_post(
         "WHERE id = ?",
         (utc_now(), post_id),
     )
+    conn.execute("DELETE FROM extract_chunk WHERE post_id = ?", (post_id,))
     conn.commit()
     return items
 
@@ -245,10 +407,11 @@ def _store_mentions(
         )
         cursor = conn.execute(
             "INSERT INTO mention"
-            "(post_id, seq, raw_text, context_md, section, topic, subtype, status, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+            "(post_id, unit_no, seq, raw_text, context_md, section, topic, subtype, status, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
             (
                 post_id,
+                int(item.get("unit_no") or 0),
                 seq,
                 item["question"],
                 item["context"],
@@ -296,14 +459,7 @@ def _kp_front(conn, kp_id: int | None) -> str:
 
 
 def _manual_client(settings: dict) -> AIClient:
-    return AIClient(
-        settings.get("ai_base_url", ""),
-        settings.get("ai_api_key", ""),
-        settings.get("ai_chat_model", ""),
-        settings.get("ai_embedding_model", ""),
-        settings.get("ai_embedding_base_url", ""),
-        settings.get("ai_embedding_api_key", ""),
-    )
+    return _build_chat_client(settings)
 
 
 def _manual_text(text: str) -> str:

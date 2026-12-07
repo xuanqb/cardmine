@@ -212,7 +212,7 @@ class ManualImportTest(unittest.TestCase):
 
     def test_rejects_overlong_text(self):
         with self.assertRaises(ValueError):
-            run_manual_post(AI_SETTINGS, None, "x" * 16001, self.group_id)
+            run_manual_post(AI_SETTINGS, None, "x" * 60001, self.group_id)
 
     def test_ai_failure_marks_post_failed(self):
         with mock.patch(

@@ -235,7 +235,8 @@ def list_posts(
             f"""
             SELECT p.id, p.title, p.author, p.url, p.fetched_at, p.ai_status,
                    f.name AS feed_name,
-                   (SELECT COUNT(DISTINCT m.raw_text) FROM mention m WHERE m.post_id = p.id) AS mentions
+                   (SELECT COUNT(DISTINCT m.unit_no || char(0) || m.raw_text)
+                    FROM mention m WHERE m.post_id = p.id) AS mentions
             FROM post p JOIN feed f ON f.id = p.feed_id
             {where}
             ORDER BY p.id DESC LIMIT ? OFFSET ?

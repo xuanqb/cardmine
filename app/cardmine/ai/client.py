@@ -2,19 +2,33 @@
 
 import asyncio
 import json
+import logging
 import time
 import urllib.error
 import urllib.request
 
 import httpx
 
+logger = logging.getLogger(__name__)
+
 
 class AIError(Exception):
     pass
 
 
+THINKING_PARAM_MODES = (
+    "chat_template_kwargs",
+    "reasoning_effort_none",
+    "thinking_disabled",
+    "none",
+)
 _JSON_MODE_HINTS = ("response_format", "json_object", "json mode")
-_THINKING_HINTS = ("chat_template_kwargs", "enable_thinking")
+_THINKING_HINTS = (
+    "chat_template_kwargs",
+    "enable_thinking",
+    "reasoning_effort",
+    "thinking",
+)
 
 
 def _field_unsupported(exc: AIError, hints: tuple[str, ...]) -> bool:
@@ -42,6 +56,23 @@ def parse_json(text: str) -> dict:
         raise AIError(f"模型 JSON 解析失败: {exc}") from exc
 
 
+def _extract_reasoning_tokens(usage: dict) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("completion_tokens_details")
+    if isinstance(details, dict) and isinstance(details.get("reasoning_tokens"), int):
+        return details["reasoning_tokens"]
+    if isinstance(usage.get("reasoning_tokens"), int):
+        return usage["reasoning_tokens"]
+    return None
+
+
+def _format_mode_name(fmt: dict | None) -> str:
+    if not fmt:
+        return "none"
+    return str(fmt.get("type") or "unknown")
+
+
 class AIClient:
     def __init__(
         self,
@@ -53,6 +84,7 @@ class AIClient:
         embedding_api_key: str = "",
         reasoning_effort: str = "",
         disable_thinking: bool = False,
+        thinking_param_mode: str = "chat_template_kwargs",
     ):
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
@@ -65,6 +97,10 @@ class AIClient:
         self.json_level = 2
         # 结构化输出关闭思考：推理模型的思考会耗尽输出预算，导致 content 为空
         self.disable_thinking = disable_thinking
+        mode = (thinking_param_mode or "chat_template_kwargs").strip()
+        self.thinking_param_mode = (
+            mode if mode in THINKING_PARAM_MODES else "chat_template_kwargs"
+        )
         self.thinking_supported = True
         self.usage = {
             "prompt_tokens": 0,
@@ -118,6 +154,74 @@ class AIClient:
         except json.JSONDecodeError as exc:
             raise AIError("AI 服务返回了非 JSON 响应") from exc
 
+    def _apply_thinking_param(self, payload: dict) -> None:
+        payload.pop("chat_template_kwargs", None)
+        payload.pop("reasoning_effort", None)
+        payload.pop("thinking", None)
+        if not (
+            self.disable_thinking
+            and self.thinking_supported
+            and self.thinking_param_mode != "none"
+        ):
+            return
+        if self.thinking_param_mode == "chat_template_kwargs":
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        elif self.thinking_param_mode == "reasoning_effort_none":
+            payload["reasoning_effort"] = "none"
+        elif self.thinking_param_mode == "thinking_disabled":
+            payload["thinking"] = {"type": "disabled"}
+
+    def _has_thinking_param(self, payload: dict) -> bool:
+        return any(
+            key in payload
+            for key in ("chat_template_kwargs", "reasoning_effort", "thinking")
+        )
+
+    def _log_chat_diag(
+        self,
+        level: int,
+        *,
+        finish_reason: str | None,
+        max_tokens: int | None,
+        fmt_mode: str,
+        elapsed_ms: int,
+        usage: dict,
+        reasoning_len: int,
+        content_len: int,
+        note: str = "",
+    ) -> None:
+        reasoning_tokens = _extract_reasoning_tokens(usage)
+        logger.log(
+            level,
+            "AI chat_json%s: model=%s finish_reason=%s max_tokens=%s "
+            "response_format=%s elapsed_ms=%d prompt_tokens=%s "
+            "completion_tokens=%s reasoning_tokens=%s reasoning_len=%d content_len=%d",
+            f" ({note})" if note else "",
+            self.chat_model,
+            finish_reason,
+            max_tokens,
+            fmt_mode,
+            elapsed_ms,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+            reasoning_tokens,
+            reasoning_len,
+            content_len,
+        )
+        if (
+            self.disable_thinking
+            and self.thinking_param_mode != "none"
+            and (reasoning_len > 0 or (reasoning_tokens or 0) > 0)
+        ):
+            logger.warning(
+                "已启用关闭思考（mode=%s），但模型 %s 仍产生思考内容"
+                "（reasoning_len=%d, reasoning_tokens=%s），网关可能未识别该字段",
+                self.thinking_param_mode,
+                self.chat_model,
+                reasoning_len,
+                reasoning_tokens,
+            )
+
     def chat_json(
         self,
         system: str,
@@ -126,6 +230,7 @@ class AIClient:
         schema: dict | None = None,
         schema_name: str = "result",
         timeout: int = 180,
+        max_tokens: int | None = None,
     ) -> dict:
         payload = {
             "model": self.chat_model,
@@ -135,48 +240,112 @@ class AIClient:
             ],
             "temperature": 0.1,
         }
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         last: Exception | None = None
         attempt = 0
         while attempt < retries:
             fmt = self._response_format(schema, schema_name)
+            fmt_mode = _format_mode_name(fmt)
             used_schema = bool(fmt and fmt.get("type") == "json_schema")
             if fmt:
                 payload["response_format"] = fmt
             else:
                 payload.pop("response_format", None)
-            if self.disable_thinking and self.thinking_supported:
-                payload["chat_template_kwargs"] = {"enable_thinking": False}
-            else:
-                payload.pop("chat_template_kwargs", None)
+            self._apply_thinking_param(payload)
+            started = time.monotonic()
             try:
                 data = self._post("/chat/completions", payload, timeout=timeout)
+                elapsed_ms = int((time.monotonic() - started) * 1000)
                 self._record_usage(data)
                 choice = data["choices"][0]
-                content = ((choice.get("message") or {}).get("content") or "").strip()
+                message = choice.get("message") or {}
+                finish_reason = choice.get("finish_reason")
+                usage = data.get("usage") or {}
+                reasoning_text = (
+                    message.get("reasoning_content")
+                    or message.get("reasoning")
+                    or ""
+                )
+                reasoning_len = len(reasoning_text) if isinstance(reasoning_text, str) else 0
+                content = (message.get("content") or "").strip()
                 if not content:
+                    self._log_chat_diag(
+                        logging.WARNING,
+                        finish_reason=finish_reason,
+                        max_tokens=max_tokens,
+                        fmt_mode=fmt_mode,
+                        elapsed_ms=elapsed_ms,
+                        usage=usage,
+                        reasoning_len=reasoning_len,
+                        content_len=0,
+                        note="空内容",
+                    )
+                    if finish_reason == "length":
+                        raise AIError(
+                            "模型返回空内容"
+                            f"（finish_reason=length，max_tokens={max_tokens}，"
+                            f"reasoning_tokens={_extract_reasoning_tokens(usage)}，"
+                            "推理模型的思考可能已耗尽输出预算）"
+                        )
                     # 有些网关收到 response_format 不报错，直接返回空内容
                     if payload.get("response_format"):
                         self._degrade_json_mode(used_schema)
                         continue
                     raise AIError(
                         "模型返回空内容"
-                        f"（finish_reason={choice.get('finish_reason')}，"
+                        f"（finish_reason={finish_reason}，"
                         "推理模型的思考可能已耗尽输出预算）"
                     )
+                self._log_chat_diag(
+                    logging.DEBUG,
+                    finish_reason=finish_reason,
+                    max_tokens=max_tokens,
+                    fmt_mode=fmt_mode,
+                    elapsed_ms=elapsed_ms,
+                    usage=usage,
+                    reasoning_len=reasoning_len,
+                    content_len=len(content),
+                )
                 return parse_json(content)
             except AIError as exc:
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                if "模型返回空内容（finish_reason=length" in str(exc):
+                    raise
                 if payload.get("response_format") and _field_unsupported(
                     exc, _JSON_MODE_HINTS
                 ):
                     self._degrade_json_mode(used_schema)
                     continue
-                if payload.get("chat_template_kwargs") and _field_unsupported(
+                if self._has_thinking_param(payload) and _field_unsupported(
                     exc, _THINKING_HINTS
                 ):
                     self.thinking_supported = False
                     continue
+                logger.warning(
+                    "AI chat_json 失败: model=%s response_format=%s max_tokens=%s "
+                    "elapsed_ms=%d attempt=%d/%d error=%s",
+                    self.chat_model,
+                    fmt_mode,
+                    max_tokens,
+                    elapsed_ms,
+                    attempt + 1,
+                    retries,
+                    exc,
+                )
                 last = exc
             except (KeyError, IndexError, TypeError) as exc:
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                logger.warning(
+                    "AI chat_json 响应结构异常: model=%s response_format=%s "
+                    "elapsed_ms=%d attempt=%d/%d error=%s",
+                    self.chat_model,
+                    fmt_mode,
+                    elapsed_ms,
+                    attempt + 1,
+                    retries,
+                    exc,
+                )
                 last = exc
             attempt += 1
             if attempt < retries:

@@ -268,6 +268,7 @@ def _verify_same(client: AIClient, left: str, right: str) -> tuple[bool, str]:
         retries=2,
         schema=VERIFY_SCHEMA,
         schema_name="verify",
+        max_tokens=512,
     )
     return bool(payload.get("same")), str(payload.get("reason") or "")[:200]
 

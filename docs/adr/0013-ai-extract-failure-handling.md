@@ -15,6 +15,7 @@
 - 抓取入库时按「同 feed + 同 URL」去重，guid 变化不再产生重复面经；历史上从未产出提及的重复条目在迁移里直接标记 `abandoned` 并写明原因。
 - 面经详情页展示失败原因与次数，并提供「重新切题」按钮（`POST /api/posts/{id}/retry-extract`，与抓取共用运行锁）。
 - 结构化调用（切题、去重复核）带 `response_format`，并发送 `chat_template_kwargs: {"enable_thinking": false}` 关闭推理模型的思考。网关上的 `deepseek-v4-flash` 是推理模型，思考内容会写入 `reasoning_content` 并占满输出预算，导致 `content` 为空、`finish_reason=length`；实测关闭思考后同一篇面经可正常返回 JSON。供应商不认这个字段时自动去掉并记住。
+- （2026-12-07 补充，见 [0014-chunked-extraction-and-unit-checkpoint.md](./0014-chunked-extraction-and-unit-checkpoint.md)）：引入块级断点暂存（`extract_chunk`）后，自动重试与手动重切会跳过已完成的分块，但整篇原子提交 `mention` 与达到 `3` 次上限置 `abandoned` 的外部语义保持不变；`finish_reason=length` 且 `content` 为空时直接报错，不再做 `response_format` 降级重试。
 - 首页告警拆成两条：仍在自动重试的失败、已放弃需手动处理的。
 
 ## 后果
