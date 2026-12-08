@@ -1449,7 +1449,8 @@ def _scan(
             errors.append(f"别名向量补全失败: {merger.alias_error}")
 
         rows = conn.execute(
-            "SELECT id, front_md, group_id FROM knowledge_point ORDER BY id"
+            "SELECT id, front_md, group_id FROM knowledge_point "
+            "WHERE status != 'archived' ORDER BY id"
         ).fetchall()
         fronts = {row["id"]: row["front_md"] for row in rows}
         excluded = _active_exclusion_pairs(conn)

@@ -10,8 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
 from cardmine import config, db, review  # noqa: E402
+from cardmine.ai import AIClient, AIError  # noqa: E402
 from cardmine.anki.client import AnkiError  # noqa: E402
 from cardmine.api import review as api_review  # noqa: E402
+from cardmine.collect.merge import Merger, VectorStore, drop_vectors  # noqa: E402
 from cardmine.importer import markdown as md_importer  # noqa: E402
 from cardmine.importer import service as apkg_importer  # noqa: E402
 from cardmine.importer.apkg import Note, Package  # noqa: E402
@@ -634,6 +636,360 @@ class SamePostFlagTest(unittest.TestCase):
         )
         self.assertEqual(md_report.cards_new, 0)
         self.assertEqual(md_report.cards_skipped, 1)
+
+
+class ArchivedDuplicateRulesTest(unittest.TestCase):
+    DIM = 8
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        data_dir = Path(self.tmp.name)
+        self._saved = (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.MEDIA_DIR,
+            config.BACKUP_DIR,
+        )
+        config.DATA_DIR = data_dir
+        config.DB_PATH = data_dir / "cardmine.db"
+        config.MEDIA_DIR = data_dir / "media"
+        config.BACKUP_DIR = data_dir / "backups"
+        self.addCleanup(self._restore_config)
+        db.init_db()
+
+    def _restore_config(self):
+        (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.MEDIA_DIR,
+            config.BACKUP_DIR,
+        ) = self._saved
+
+    def _vec(self, primary: float, idx: int = 1) -> list[float]:
+        import math
+
+        vec = [0.0] * self.DIM
+        if idx == 0:
+            vec[0] = primary
+        else:
+            vec[0] = primary
+            vec[idx] = math.sqrt(max(0.0, 1.0 - primary * primary))
+        return vec
+
+    def _pack(self, vec: list[float]) -> bytes:
+        return struct.pack(f"{self.DIM}f", *vec)
+
+    def _settings(self) -> dict:
+        return {
+            "ai_base_url": "https://example.com/v1",
+            "ai_api_key": "k",
+            "ai_chat_model": "gpt",
+            "ai_embedding_model": "text-embedding",
+            "ai_embedding_base_url": "",
+            "ai_embedding_api_key": "",
+            "ai_embedding_dim": self.DIM,
+            "dup_high_threshold": 0.9,
+            "dup_low_threshold": 0.75,
+            "dup_vector_threshold": 0.85,
+        }
+
+    def _seed_env(self):
+        with closing(db.connect()) as conn, conn:
+            group_id = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(NULL, 'Backend', 'Backend')"
+            ).lastrowid
+            feed_id = conn.execute(
+                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
+                "VALUES('manual://backend', 'F', 0, 60, ?)",
+                (group_id,),
+            ).lastrowid
+            post_id = conn.execute(
+                "INSERT INTO post(guid, feed_id, title, fetched_at) VALUES('p1', ?, '面经', ?)",
+                (feed_id, TS),
+            ).lastrowid
+        return group_id, post_id
+
+    def _insert_card(
+        self, conn, group_id: int, front: str, status: str, vec: list[float]
+    ) -> int:
+        kp_id = conn.execute(
+            "INSERT INTO knowledge_point"
+            "(front_md, front_norm, group_id, status, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?)",
+            (front, front, group_id, status, TS, TS),
+        ).lastrowid
+        VectorStore(conn, self.DIM).store(kp_id, vec, front)
+        return kp_id
+
+    def _insert_mention(self, conn, post_id: int, seq: int, text: str) -> int:
+        return conn.execute(
+            "INSERT INTO mention(post_id, seq, raw_text, topic, status, created_at) "
+            "VALUES(?, ?, ?, 'tech', 'pending', ?)",
+            (post_id, seq, text, TS),
+        ).lastrowid
+
+    def test_scan_excludes_archived_cards_and_aliases(self):
+        group_id, _ = self._seed_env()
+        with closing(db.connect()) as conn, conn:
+            active_a = self._insert_card(conn, group_id, "活跃卡A", "ready", self._vec(1.0, 0))
+            active_b = self._insert_card(conn, group_id, "活跃卡B", "draft", self._vec(0.95, 1))
+            archived = self._insert_card(conn, group_id, "已归档卡", "archived", self._vec(0.99, 2))
+            active_c = self._insert_card(conn, group_id, "活跃卡C", "ready", self._vec(0.0, 7))
+            # 通过合并链指向已归档卡的别名不应参与扫描
+            conn.execute(
+                "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
+                "VALUES(8888, ?, 1, ?)",
+                (archived, TS),
+            )
+            alias_vec = [0.0] * self.DIM
+            alias_vec[7] = 1.0
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, embed_dim, embedding, created_at) "
+                "VALUES(8888, '归档卡别名', '归档卡别名', ?, ?, ?, ?)",
+                (group_id, self.DIM, self._pack(alias_vec), TS),
+            )
+
+        for use_numpy in (True, False):
+            saved_np = review.np
+            if not use_numpy:
+                review.np = None
+            try:
+                with closing(db.connect()) as conn, conn:
+                    conn.execute("DELETE FROM dup_candidate")
+                report = review.scan(self._settings(), mode="vector")
+                self.assertEqual(report["knowledge_points"], 3)
+                self.assertEqual(report["candidates"], 1)
+                self.assertEqual(report["alias_candidates"], 0)
+                with closing(db.connect()) as conn:
+                    rows = [
+                        (r["left_kp_id"], r["right_kp_id"])
+                        for r in conn.execute("SELECT left_kp_id, right_kp_id FROM dup_candidate")
+                    ]
+                self.assertEqual(rows, [(active_a, active_b)])
+                for pair in rows:
+                    self.assertNotIn(archived, pair)
+                    self.assertNotIn(active_c, pair)
+            finally:
+                review.np = saved_np
+
+        with closing(db.connect()) as conn, conn:
+            conn.execute("DELETE FROM dup_candidate")
+        verify_prompts: list[str] = []
+
+        def fake_chat_json(system, user, **kwargs):
+            verify_prompts.append(user)
+            return {"same": True, "reason": "同题"}
+
+        with mock.patch("cardmine.ai.AIClient.chat_json", side_effect=fake_chat_json):
+            verify_report = review.scan(self._settings(), mode="verify")
+        self.assertEqual(verify_report["reviewed"], 1)
+        self.assertEqual(verify_report["alias_reviewed"], 0)
+        self.assertEqual(verify_report["candidates"], 1)
+        self.assertEqual(len(verify_prompts), 1)
+        self.assertNotIn("已归档卡", verify_prompts[0])
+        self.assertNotIn("归档卡别名", verify_prompts[0])
+
+    def _new_merger(self, conn, with_chat: bool = True) -> tuple[AIClient, Merger]:
+        settings = self._settings()
+        client = AIClient(
+            settings["ai_base_url"] if with_chat else "",
+            settings["ai_api_key"] if with_chat else "",
+            settings["ai_chat_model"] if with_chat else "",
+            settings["ai_embedding_model"],
+            settings["ai_base_url"],
+            settings["ai_api_key"],
+        )
+        return client, Merger(conn, client, settings)
+
+    def test_collect_resolve_keeps_archived_silent_anchor(self):
+        group_id, post_id = self._seed_env()
+        with closing(db.connect()) as conn, conn:
+            archived_id = self._insert_card(
+                conn, group_id, "已归档问题", "archived", self._vec(1.0, 0)
+            )
+            alias_vec = [0.0] * self.DIM
+            alias_vec[6] = 1.0
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, embed_dim, embedding, created_at) "
+                "VALUES(?, '已归档精确别名', '已归档精确别名', ?, ?, ?, ?)",
+                (archived_id, group_id, self.DIM, self._pack(alias_vec), TS),
+            )
+            client, merger = self._new_merger(conn, with_chat=True)
+
+            m1 = self._insert_mention(conn, post_id, 1, "已归档问题")
+            self.assertEqual(
+                merger.resolve("已归档问题", None, m1, None, group_id),
+                ("attached", archived_id),
+            )
+            m2 = self._insert_mention(conn, post_id, 2, "已归档精确别名")
+            self.assertEqual(
+                merger.resolve("已归档精确别名", None, m2, None, group_id),
+                ("attached", archived_id),
+            )
+
+            with (
+                mock.patch.object(client, "embed", return_value=[self._vec(0.96, 2)]),
+                mock.patch.object(
+                    client,
+                    "chat_json",
+                    return_value={"same": True, "reason": "同一问题"},
+                ),
+            ):
+                m3 = self._insert_mention(conn, post_id, 3, "换个问法的归档问题")
+                self.assertEqual(
+                    merger.resolve("换个问法的归档问题", None, m3, None, group_id),
+                    ("attached", archived_id),
+                )
+
+            alias_high = [0.0] * self.DIM
+            alias_high[6] = 0.96
+            alias_high[5] = 0.28
+            with (
+                mock.patch.object(client, "embed", return_value=[alias_high]),
+                mock.patch.object(
+                    client,
+                    "chat_json",
+                    return_value={"same": True, "reason": "别名同题"},
+                ),
+            ):
+                m4 = self._insert_mention(conn, post_id, 4, "高分命中归档卡别名")
+                self.assertEqual(
+                    merger.resolve("高分命中归档卡别名", None, m4, None, group_id),
+                    ("attached", archived_id),
+                )
+
+            cands = conn.execute("SELECT COUNT(*) AS value FROM dup_candidate").fetchone()["value"]
+            self.assertEqual(cands, 0)
+
+    def test_collect_resolve_skips_archived_and_falls_back_to_active(self):
+        group_id, post_id = self._seed_env()
+        with closing(db.connect()) as conn, conn:
+            archived_id = self._insert_card(
+                conn, group_id, "已归档高分卡", "archived", self._vec(1.0, 0)
+            )
+            active_id = self._insert_card(
+                conn, group_id, "活跃备选卡", "ready", self._vec(0.8, 1)
+            )
+            client, merger = self._new_merger(conn, with_chat=True)
+
+            # 高分同时命中归档卡(0.95)与活跃卡(0.947)，AI 判否后跳过归档卡，落入活跃卡生成候选
+            with (
+                mock.patch.object(client, "embed", return_value=[self._vec(0.95, 1)]),
+                mock.patch.object(
+                    client,
+                    "chat_json",
+                    return_value={"same": False, "reason": "不是同一题"},
+                ),
+            ):
+                m1 = self._insert_mention(conn, post_id, 1, "高分判否转活跃")
+                action, new_id = merger.resolve("高分判否转活跃", None, m1, None, group_id)
+            self.assertEqual(action, "candidate")
+            cand = conn.execute(
+                "SELECT left_kp_id, right_kp_id FROM dup_candidate WHERE right_kp_id = ?",
+                (new_id,),
+            ).fetchone()
+            self.assertEqual((cand["left_kp_id"], cand["right_kp_id"]), (active_id, new_id))
+
+            # 中分段同时命中归档卡(0.88)与活跃卡(0.88*0.9=0.792)，跳过归档卡只与活跃卡建候选
+            drop_vectors(conn, new_id)
+            conn.execute("DELETE FROM knowledge_point WHERE id = ?", (new_id,))
+            drop_vectors(conn, active_id)
+            VectorStore(conn, self.DIM).store(active_id, self._vec(0.9, 2), "活跃备选卡")
+            with (
+                mock.patch.object(client, "embed", return_value=[self._vec(0.88, 3)]),
+                mock.patch.object(
+                    client,
+                    "chat_json",
+                    side_effect=AssertionError("中分段不应调用 chat_json"),
+                ),
+            ):
+                m2 = self._insert_mention(conn, post_id, 2, "中分优先跳过归档")
+                action2, new2 = merger.resolve("中分优先跳过归档", None, m2, None, group_id)
+            self.assertEqual(action2, "candidate")
+            cand2 = conn.execute(
+                "SELECT left_kp_id, right_kp_id FROM dup_candidate WHERE right_kp_id = ?",
+                (new2,),
+            ).fetchone()
+            self.assertEqual((cand2["left_kp_id"], cand2["right_kp_id"]), (active_id, new2))
+
+            archived_cands = conn.execute(
+                "SELECT COUNT(*) AS value FROM dup_candidate "
+                "WHERE left_kp_id = ? OR right_kp_id = ?",
+                (archived_id, archived_id),
+            ).fetchone()["value"]
+            self.assertEqual(archived_cands, 0)
+
+    def test_collect_resolve_never_creates_candidate_when_only_archived_matches(self):
+        group_id, post_id = self._seed_env()
+        with closing(db.connect()) as conn, conn:
+            archived_id = self._insert_card(
+                conn, group_id, "唯一归档卡", "archived", self._vec(1.0, 0)
+            )
+            alias_vec = [0.0] * self.DIM
+            alias_vec[6] = 1.0
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, embed_dim, embedding, created_at) "
+                "VALUES(?, '唯一归档别名', '唯一归档别名', ?, ?, ?, ?)",
+                (archived_id, group_id, self.DIM, self._pack(alias_vec), TS),
+            )
+            client, merger = self._new_merger(conn, with_chat=True)
+
+            # 1. 中分段只命中归档卡
+            with mock.patch.object(client, "embed", return_value=[self._vec(0.84, 3)]):
+                m1 = self._insert_mention(conn, post_id, 1, "中分段归档未进队列")
+                action1, new1 = merger.resolve("中分段归档未进队列", None, m1, None, group_id)
+            self.assertEqual(action1, "created")
+            drop_vectors(conn, new1)
+            conn.execute("DELETE FROM knowledge_point WHERE id = ?", (new1,))
+
+            # 2. 高分命中归档卡但 AI 报错
+            with (
+                mock.patch.object(client, "embed", return_value=[self._vec(0.92, 4)]),
+                mock.patch.object(client, "chat_json", side_effect=AIError("timeout")),
+            ):
+                m2 = self._insert_mention(conn, post_id, 2, "高分AI报错归档未进队列")
+                action2, new2 = merger.resolve(
+                    "高分AI报错归档未进队列", None, m2, None, group_id
+                )
+            self.assertEqual(action2, "created")
+            drop_vectors(conn, new2)
+            conn.execute("DELETE FROM knowledge_point WHERE id = ?", (new2,))
+
+            # 3. 高分命中归档卡但未配置 Chat 模型
+            no_chat_client, no_chat_merger = self._new_merger(conn, with_chat=False)
+            with mock.patch.object(
+                no_chat_client, "embed", return_value=[self._vec(0.92, 5)]
+            ):
+                m3 = self._insert_mention(conn, post_id, 3, "未配Chat高分归档未进队列")
+                action3, new3 = no_chat_merger.resolve(
+                    "未配Chat高分归档未进队列", None, m3, None, group_id
+                )
+            self.assertEqual(action3, "created")
+            drop_vectors(conn, new3)
+            conn.execute("DELETE FROM knowledge_point WHERE id = ?", (new3,))
+
+            # 4. 别名高分命中归档卡但 AI 判否
+            alias_query = [0.0] * self.DIM
+            alias_query[6] = 0.95
+            alias_query[7] = 0.3122498999
+            with (
+                mock.patch.object(client, "embed", return_value=[alias_query]),
+                mock.patch.object(
+                    client,
+                    "chat_json",
+                    return_value={"same": False, "reason": "别名判否"},
+                ),
+            ):
+                m4 = self._insert_mention(conn, post_id, 4, "别名判否归档未进队列")
+                action4, new4 = merger.resolve(
+                    "别名判否归档未进队列", None, m4, None, group_id
+                )
+            self.assertEqual(action4, "created")
+
+            cands = conn.execute("SELECT COUNT(*) AS value FROM dup_candidate").fetchone()["value"]
+            self.assertEqual(cands, 0)
+            self.assertIsNotNone(new4)
 
 
 if __name__ == "__main__":

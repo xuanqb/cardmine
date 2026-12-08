@@ -351,23 +351,26 @@ class Merger:
             action, kp_id, _ = self._create(front, module_id, vector, group_id)
             return action, kp_id
 
+        kp_status: dict[int, str] = {}
         merged_hits: dict[int, dict] = {}
         for kp_id, score in hits:
             if score < self.low:
                 continue
             kp = self.conn.execute(
-                "SELECT id, front_md, module_id, group_id FROM knowledge_point "
+                "SELECT id, front_md, module_id, group_id, status FROM knowledge_point "
                 "WHERE id = ?",
                 (kp_id,),
             ).fetchone()
             if kp is None or kp["group_id"] != group_id:
                 continue
+            kp_status[kp_id] = kp["status"]
             current = merged_hits.get(kp_id)
             if current is None or score > current["score"]:
                 merged_hits[kp_id] = {
                     "score": score,
                     "front_md": kp["front_md"],
                     "alias": False,
+                    "archived": kp["status"] == "archived",
                 }
 
         try:
@@ -382,12 +385,23 @@ class Merger:
             owner = aliases.resolve_owner(self.conn, alias_row["owner_kp_id"])
             if owner is None or alias_row["group_id"] != group_id:
                 continue
+            status = kp_status.get(owner)
+            if status is None:
+                owner_row = self.conn.execute(
+                    "SELECT status FROM knowledge_point WHERE id = ?",
+                    (owner,),
+                ).fetchone()
+                if owner_row is None:
+                    continue
+                status = owner_row["status"]
+                kp_status[owner] = status
             current = merged_hits.get(owner)
             if current is None or score > current["score"]:
                 merged_hits[owner] = {
                     "score": score,
                     "front_md": alias_row["front_md"],
                     "alias": True,
+                    "archived": status == "archived",
                 }
 
         best_middle: tuple[int, float, str] | None = None
@@ -420,6 +434,9 @@ class Merger:
                         dim=self.dim,
                     )
                     return "attached", kp_id
+            # 归档卡只作静默去重锚点（精确匹配与高分 AI 自动挂靠），未挂靠时不进审核队列
+            if hit["archived"]:
+                continue
             if best_middle is None:
                 best_middle = (kp_id, score, reason)
 
