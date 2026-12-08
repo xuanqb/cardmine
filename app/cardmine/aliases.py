@@ -42,6 +42,30 @@ def _kp_exists(conn, kp_id: int) -> bool:
     )
 
 
+def _edge_map(conn) -> dict[int, int]:
+    return {
+        int(row["source_kp_id"]): int(row["survivor_kp_id"])
+        for row in conn.execute(
+            "SELECT source_kp_id, survivor_kp_id FROM kp_merge_edge"
+        )
+    }
+
+
+def _resolve_with_edges(
+    conn, edges: dict[int, int], kp_id: int | None
+) -> int | None:
+    if kp_id is None:
+        return None
+    current = int(kp_id)
+    seen: set[int] = set()
+    while current in edges and current not in seen and len(seen) < MAX_CHAIN:
+        seen.add(current)
+        current = edges[current]
+    if current in seen or not _kp_exists(conn, current):
+        return None
+    return current
+
+
 def resolve_owner(conn, kp_id: int | None) -> int | None:
     """沿合并链找到别名的最终归属卡；链路断开或终点不存在时返回 None。"""
     if kp_id is None:
@@ -64,24 +88,51 @@ def resolve_owner(conn, kp_id: int | None) -> int | None:
     return current
 
 
-def record_merge(conn, action_id: int, survivor_id: int, sources) -> None:
+def record_merge(
+    conn,
+    action_id: int,
+    survivor_id: int,
+    sources,
+    resolved_owner_id: int | None = None,
+) -> None:
     """把被合并卡片的正面写成别名，并记录来源卡 -> 存活卡的合并链。"""
     now = utc_now()
+    target_id = (
+        resolved_owner_id
+        if resolved_owner_id is not None
+        else (resolve_owner(conn, survivor_id) or survivor_id)
+    )
     owner = conn.execute(
-        "SELECT group_id FROM knowledge_point WHERE id = ?", (survivor_id,)
+        "SELECT group_id, front_norm FROM knowledge_point WHERE id = ?",
+        (target_id,),
     ).fetchone()
     group_id = owner["group_id"] if owner is not None else None
+    owner_front_norm = owner["front_norm"] if owner is not None else None
     for source in sources:
         source_id = int(_field(source, "id"))
         if source_id == survivor_id:
+            continue
+        conn.execute(
+            "INSERT INTO kp_merge_edge"
+            "(source_kp_id, survivor_kp_id, action_id, created_at) "
+            "VALUES(?, ?, ?, ?) "
+            "ON CONFLICT(source_kp_id) DO UPDATE SET "
+            "survivor_kp_id = excluded.survivor_kp_id, "
+            "action_id = excluded.action_id, created_at = excluded.created_at",
+            (source_id, survivor_id, action_id, now),
+        )
+        if owner is None:
             continue
         front_md = (_field(source, "front_md") or "").strip()
         if not front_md:
             continue
         front_norm = _field(source, "front_norm") or normalize_front(front_md)
+        if not front_norm or front_norm == owner_front_norm:
+            continue
         module_id = _field(source, "module_id")
         existing = conn.execute(
-            "SELECT id, front_md FROM kp_alias WHERE front_norm = ? AND group_id IS ?",
+            "SELECT id, owner_kp_id, front_md FROM kp_alias "
+            "WHERE front_norm = ? AND group_id IS ?",
             (front_norm, group_id),
         ).fetchone()
         if existing is None:
@@ -92,6 +143,12 @@ def record_merge(conn, action_id: int, survivor_id: int, sources) -> None:
                 "VALUES(?, ?, ?, ?, ?, ?, ?)",
                 (survivor_id, front_md, front_norm, module_id, group_id, action_id, now),
             )
+        elif (
+            resolved_owner_id is not None
+            and resolve_owner(conn, existing["owner_kp_id"]) == target_id
+            and existing["front_md"] == front_md
+        ):
+            continue
         elif existing["front_md"] != front_md:
             conn.execute(
                 "UPDATE kp_alias SET owner_kp_id = ?, front_md = ?, module_id = ?, "
@@ -105,15 +162,6 @@ def record_merge(conn, action_id: int, survivor_id: int, sources) -> None:
                 "merge_action_id = ? WHERE id = ?",
                 (survivor_id, module_id, group_id, action_id, existing["id"]),
             )
-        conn.execute(
-            "INSERT INTO kp_merge_edge"
-            "(source_kp_id, survivor_kp_id, action_id, created_at) "
-            "VALUES(?, ?, ?, ?) "
-            "ON CONFLICT(source_kp_id) DO UPDATE SET "
-            "survivor_kp_id = excluded.survivor_kp_id, "
-            "action_id = excluded.action_id, created_at = excluded.created_at",
-            (source_id, survivor_id, action_id, now),
-        )
 
 
 def record_auto_alias(
@@ -131,6 +179,11 @@ def record_auto_alias(
         return
     front_norm = normalize_front(text)
     if not front_norm:
+        return
+    owner = conn.execute(
+        "SELECT front_norm FROM knowledge_point WHERE id = ?", (owner_kp_id,)
+    ).fetchone()
+    if owner is None or front_norm == owner["front_norm"]:
         return
 
     blob = _blob(vector) if vector and dim and len(vector) == dim else None
@@ -265,31 +318,15 @@ def list_for_survivor(conn, survivor_id: int) -> list[dict]:
         "FROM kp_alias a LEFT JOIN module m ON m.id = a.module_id "
         "ORDER BY a.id"
     ).fetchall()
-    edges = {
-        int(row["source_kp_id"]): int(row["survivor_kp_id"])
-        for row in conn.execute(
-            "SELECT source_kp_id, survivor_kp_id FROM kp_merge_edge"
-        )
-    }
+    edges = _edge_map(conn)
     cache: dict[int, int | None] = {}
-
-    def owner_of(kp_id: int) -> int | None:
-        if kp_id in cache:
-            return cache[kp_id]
-        current = kp_id
-        seen: set[int] = set()
-        while current in edges and current not in seen and len(seen) < MAX_CHAIN:
-            seen.add(current)
-            current = edges[current]
-        if current in seen or not _kp_exists(conn, current):
-            cache[kp_id] = None
-            return None
-        cache[kp_id] = current
-        return current
 
     items: list[dict] = []
     for row in rows:
-        if owner_of(int(row["owner_kp_id"])) != survivor_id:
+        key = int(row["owner_kp_id"])
+        if key not in cache:
+            cache[key] = _resolve_with_edges(conn, edges, key)
+        if cache[key] != survivor_id:
             continue
         items.append(
             {
@@ -311,6 +348,48 @@ def delete_for_card(conn, survivor_id: int, alias_id: int) -> bool:
         return False
     conn.execute("DELETE FROM kp_alias WHERE id = ?", (alias_id,))
     return True
+
+
+def move_group(conn, survivor_id: int, group_id: int | None) -> None:
+    """把归属于该卡片（含多级合并链）的所有别名迁到新组，冲突或自同名时去重删除。"""
+    edges = _edge_map(conn)
+    rows = conn.execute(
+        "SELECT id, owner_kp_id, front_norm, group_id FROM kp_alias ORDER BY id"
+    ).fetchall()
+    for row in rows:
+        if _resolve_with_edges(conn, edges, row["owner_kp_id"]) != survivor_id:
+            continue
+        if row["group_id"] == group_id:
+            continue
+        collides_kp = conn.execute(
+            "SELECT 1 FROM knowledge_point WHERE front_norm = ? AND group_id IS ?",
+            (row["front_norm"], group_id),
+        ).fetchone()
+        collides_alias = conn.execute(
+            "SELECT 1 FROM kp_alias WHERE front_norm = ? AND group_id IS ? AND id != ?",
+            (row["front_norm"], group_id, row["id"]),
+        ).fetchone()
+        if collides_kp is not None or collides_alias is not None:
+            conn.execute("DELETE FROM kp_alias WHERE id = ?", (row["id"],))
+        else:
+            conn.execute(
+                "UPDATE kp_alias SET group_id = ? WHERE id = ?",
+                (group_id, row["id"]),
+            )
+
+
+def drop_self_aliases(
+    conn, survivor_id: int, front_norm: str, group_id: int | None
+) -> None:
+    """卡片正面改名后，删掉与新正面同组同规范文本的自冲突冗余别名。"""
+    edges = _edge_map(conn)
+    rows = conn.execute(
+        "SELECT id, owner_kp_id FROM kp_alias WHERE front_norm = ? AND group_id IS ?",
+        (front_norm, group_id),
+    ).fetchall()
+    for row in rows:
+        if _resolve_with_edges(conn, edges, row["owner_kp_id"]) == survivor_id:
+            conn.execute("DELETE FROM kp_alias WHERE id = ?", (row["id"],))
 
 
 def _payload_ids(payload: dict) -> set[int]:
@@ -373,7 +452,8 @@ def backfill_history(conn) -> int:
         later_refs[action_id] = set(suffix)
         suffix.update(_payload_ids(payload))
 
-    total = 0
+    edges = _edge_map(conn)
+    resolved_actions: list[tuple[int, int, list]] = []
     for action_id, action, payload in parsed:
         survivor_id = _infer_survivor(
             conn, action, payload, later_refs.get(action_id, set())
@@ -389,9 +469,16 @@ def backfill_history(conn) -> int:
             if source_id == survivor_id or _kp_exists(conn, source_id):
                 continue
             sources.append(kp)
-        if not sources:
-            continue
-        record_merge(conn, action_id, survivor_id, sources)
+            edges.setdefault(source_id, survivor_id)
+        if sources:
+            resolved_actions.append((action_id, survivor_id, sources))
+
+    total = 0
+    for action_id, survivor_id, sources in resolved_actions:
+        final_owner = _resolve_with_edges(conn, edges, survivor_id)
+        record_merge(
+            conn, action_id, survivor_id, sources, resolved_owner_id=final_owner
+        )
         total += len(sources)
     conn.commit()
     return total

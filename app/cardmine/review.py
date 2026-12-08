@@ -70,6 +70,18 @@ def _move_mentions(conn, source_ids: list[int], survivor_id: int) -> None:
     )
 
 
+def _attach_orphan_pending_mentions(conn) -> None:
+    """将已无对应待确认候选的 pending 提及收敛为 attached，避免卡在待确认状态。"""
+    conn.execute(
+        "UPDATE mention SET status = 'attached' "
+        "WHERE kp_id IS NOT NULL AND status = 'pending' "
+        "AND NOT EXISTS ("
+        " SELECT 1 FROM dup_candidate c "
+        " WHERE c.status = 'pending' AND c.mention_id = mention.id"
+        ")"
+    )
+
+
 def _record_exclusion(conn, left, right, action_id: int, now: str) -> None:
     left_id, right_id = _pair_key(int(left["id"]), int(right["id"]))
     first, second = (
@@ -348,7 +360,16 @@ def _resolve(
 
     if action == "merge":
         kps = [dict(left), dict(right)]
-        mentions = _snapshot(conn, "mention", "WHERE kp_id = ?", (discarded_id,))
+        mentions = (
+            _snapshot(
+                conn,
+                "mention",
+                "WHERE kp_id = ? OR id = ?",
+                (discarded_id, mention_id),
+            )
+            if mention_id is not None
+            else _snapshot(conn, "mention", "WHERE kp_id = ?", (discarded_id,))
+        )
         syncs = _snapshot(
             conn, "anki_sync", "WHERE kp_id IN (?, ?)", (left_id, right_id)
         )
@@ -475,6 +496,7 @@ def _resolve(
         aliases.record_merge(conn, action_id, survivor_id, [discarded])
         drop_vectors(conn, discarded_id)
         conn.execute("DELETE FROM knowledge_point WHERE id = ?", (discarded_id,))
+        _attach_orphan_pending_mentions(conn)
 
     elif action == "keep":
         if mention_id is not None:
@@ -504,6 +526,7 @@ def _resolve(
                 "UPDATE dup_candidate SET status = 'ignored', resolved_at = ? WHERE id = ?",
                 (now, candidate["id"]),
             )
+        _attach_orphan_pending_mentions(conn)
 
     return {"action_id": action_id, "unclaimed_notes": unclaimed_notes}
 
@@ -622,7 +645,14 @@ def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
 
         kps = [dict(rows[cid]) for cid in all_ids]
         mentions = _snapshot(
-            conn, "mention", f"WHERE kp_id IN ({source_placeholders})", tuple(sources)
+            conn,
+            "mention",
+            f"WHERE kp_id IN ({source_placeholders}) "
+            f"OR id IN (SELECT mention_id FROM dup_candidate "
+            f"WHERE mention_id IS NOT NULL "
+            f"AND (left_kp_id IN ({source_placeholders}) "
+            f"OR right_kp_id IN ({source_placeholders})))",
+            (*sources, *sources, *sources),
         )
         syncs = _snapshot(
             conn, "anki_sync", f"WHERE kp_id IN ({placeholders})", tuple(all_ids)
@@ -758,6 +788,7 @@ def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
             f"DELETE FROM knowledge_point WHERE id IN ({source_placeholders})",
             tuple(sources),
         )
+        _attach_orphan_pending_mentions(conn)
         conn.execute(
             "UPDATE anki_sync SET pushed_hash = NULL, pushed_front_hash = NULL, "
             "pushed_back_hash = NULL, force_push = 1 WHERE kp_id = ?",

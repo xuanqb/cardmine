@@ -123,6 +123,9 @@ def init_db() -> None:
             )
         _normalize_ai_roots(conn)
         conn.commit()
+        from .collect.merge import prune_vec_orphans  # 避免与 collect 包循环导入
+
+        prune_vec_orphans(conn)
 
 
 def schema_version() -> int:

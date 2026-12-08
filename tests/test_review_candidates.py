@@ -9,10 +9,12 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
-from cardmine import config, db, review  # noqa: E402
+from cardmine import aliases, config, db, review  # noqa: E402
 from cardmine.ai import AIClient, AIError  # noqa: E402
 from cardmine.anki.client import AnkiError  # noqa: E402
+from cardmine.api import cards as api_cards  # noqa: E402
 from cardmine.api import review as api_review  # noqa: E402
+from cardmine.collect import merge as collect_merge  # noqa: E402
 from cardmine.collect.merge import Merger, VectorStore, drop_vectors  # noqa: E402
 from cardmine.importer import markdown as md_importer  # noqa: E402
 from cardmine.importer import service as apkg_importer  # noqa: E402
@@ -990,6 +992,321 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             cands = conn.execute("SELECT COUNT(*) AS value FROM dup_candidate").fetchone()["value"]
             self.assertEqual(cands, 0)
             self.assertIsNotNone(new4)
+
+
+class DataHygieneFixesTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        data_dir = Path(self.tmp.name)
+        self._saved = (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.MEDIA_DIR,
+            config.BACKUP_DIR,
+        )
+        config.DATA_DIR = data_dir
+        config.DB_PATH = data_dir / "cardmine.db"
+        config.MEDIA_DIR = data_dir / "media"
+        config.BACKUP_DIR = data_dir / "backups"
+        self.addCleanup(self._restore_config)
+        db.init_db()
+
+    def _restore_config(self):
+        (
+            config.DATA_DIR,
+            config.DB_PATH,
+            config.MEDIA_DIR,
+            config.BACKUP_DIR,
+        ) = self._saved
+
+    def _seed_group_and_post(self, conn, name: str = "Backend") -> tuple[int, int]:
+        gid = conn.execute(
+            "INSERT INTO module(parent_id, name, path) VALUES(NULL, ?, ?)",
+            (name, name),
+        ).lastrowid
+        fid = conn.execute(
+            "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
+            "VALUES(?, ?, 0, 60, ?)",
+            (f"manual://{name}", name, gid),
+        ).lastrowid
+        pid = conn.execute(
+            "INSERT INTO post(guid, feed_id, title, fetched_at) VALUES(?, ?, ?, ?)",
+            (f"p-{name}", fid, name, TS),
+        ).lastrowid
+        return gid, pid
+
+    def test_merge_keep_right_and_cascade_update_pending_mentions_and_undo(self):
+        with closing(db.connect()) as conn, conn:
+            gid, pid = self._seed_group_and_post(conn)
+            k_left = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('左卡', '左卡', ?, ?, ?)",
+                (gid, TS, TS),
+            ).lastrowid
+            k_right = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('右卡', '右卡', ?, ?, ?)",
+                (gid, TS, TS),
+            ).lastrowid
+            k_third = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('第三卡', '第三卡', ?, ?, ?)",
+                (gid, TS, TS),
+            ).lastrowid
+            m_right = conn.execute(
+                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
+                "VALUES(?, 1, '右卡', 'tech', ?, 'pending', ?)",
+                (pid, k_right, TS),
+            ).lastrowid
+            m_third = conn.execute(
+                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
+                "VALUES(?, 2, '第三卡', 'tech', ?, 'pending', ?)",
+                (pid, k_third, TS),
+            ).lastrowid
+            cand1 = conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, mention_id, score, created_at) "
+                "VALUES(?, ?, ?, 0.91, ?)",
+                (k_left, k_right, m_right, TS),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, mention_id, score, created_at) "
+                "VALUES(?, ?, ?, 0.88, ?)",
+                (k_left, k_third, m_third, TS),
+            )
+
+        res = review.resolve_candidate(cand1, "merge", keep_side="right")
+        with closing(db.connect()) as conn:
+            st_right = conn.execute(
+                "SELECT status FROM mention WHERE id = ?", (m_right,)
+            ).fetchone()["status"]
+            st_third = conn.execute(
+                "SELECT status FROM mention WHERE id = ?", (m_third,)
+            ).fetchone()["status"]
+        self.assertEqual(st_right, "attached")
+        self.assertEqual(st_third, "attached")
+
+        review.undo_action(res["action_id"])
+        with closing(db.connect()) as conn:
+            st_right_after = conn.execute(
+                "SELECT status FROM mention WHERE id = ?", (m_right,)
+            ).fetchone()["status"]
+            cand_st = conn.execute(
+                "SELECT status FROM dup_candidate WHERE id = ?", (cand1,)
+            ).fetchone()["status"]
+        self.assertEqual(st_right_after, "pending")
+        self.assertEqual(cand_st, "pending")
+
+    def test_alias_chain_backfill_group_move_and_front_rename(self):
+        with closing(db.connect()) as conn, conn:
+            g1, _ = self._seed_group_and_post(conn, "G1")
+            g2, _ = self._seed_group_and_post(conn, "G2")
+            sub_g2 = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(?, 'Sub', 'G2/Sub')",
+                (g2,),
+            ).lastrowid
+            ka = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, module_id, group_id, created_at, updated_at) "
+                "VALUES('问题A', '问题a', ?, ?, ?, ?)",
+                (g1, g1, TS, TS),
+            ).lastrowid
+            kb = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, module_id, group_id, created_at, updated_at) "
+                "VALUES('问题B', '问题b', ?, ?, ?, ?)",
+                (g1, g1, TS, TS),
+            ).lastrowid
+            kc = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, module_id, group_id, created_at, updated_at) "
+                "VALUES('问题C', '问题c', ?, ?, ?, ?)",
+                (g1, g1, TS, TS),
+            ).lastrowid
+            # G2 已有同问法别名，验证跨组迁移时冲突清理不会触发唯一约束异常
+            other_g2 = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, module_id, group_id, created_at, updated_at) "
+                "VALUES('G2主卡', 'g2主卡', ?, ?, ?, ?)",
+                (g2, g2, TS, TS),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, module_id, group_id, created_at) "
+                "VALUES(?, '问题B', '问题b', ?, ?, ?)",
+                (other_g2, g2, g2, TS),
+            )
+
+        review.merge_cards(kb, [ka])
+        review.merge_cards(kc, [kb])
+
+        with closing(db.connect()) as conn:
+            aliases.backfill_history(conn)
+            null_count = conn.execute(
+                "SELECT COUNT(*) FROM kp_alias WHERE group_id IS NULL"
+            ).fetchone()[0]
+            self.assertEqual(null_count, 0)
+
+        api_cards.update_card(kc, api_cards.CardUpdate(module_id=sub_g2))
+        with closing(db.connect()) as conn:
+            rows = conn.execute(
+                "SELECT id, owner_kp_id, front_norm, group_id FROM kp_alias ORDER BY id"
+            ).fetchall()
+            self.assertTrue(all(r["group_id"] == g2 for r in rows))
+            alias_a = [r for r in rows if r["front_norm"] == "问题a"]
+            self.assertEqual(len(alias_a), 1)
+            self.assertEqual(aliases.resolve_owner(conn, alias_a[0]["owner_kp_id"]), kc)
+
+        api_cards.update_card(kc, api_cards.CardUpdate(front_md="问题A"))
+        with closing(db.connect()) as conn:
+            self_dup = conn.execute(
+                "SELECT COUNT(*) FROM kp_alias WHERE front_norm = '问题a' AND owner_kp_id IN (?, ?, ?)",
+                (ka, kb, kc),
+            ).fetchone()[0]
+            self.assertEqual(self_dup, 0)
+
+    def test_migration_019_repairs_legacy_aliases_and_stuck_pending_mentions(self):
+        with closing(db.connect()) as conn, conn:
+            g1, pid = self._seed_group_and_post(conn, "后端")
+            k1 = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('主问题', '主问题', ?, ?, ?)",
+                (g1, TS, TS),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
+                "VALUES(9001, ?, 1, ?)",
+                (k1, TS),
+            )
+            # 1) 唯一直系但 group_id=NULL 的多级合并别名 -> 应修补回 g1
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                "VALUES(9001, '历史别名1', '历史别名1', NULL, ?)",
+                (TS,),
+            )
+            # 2) 与 g1 已有别名重复的 group_id=NULL 脏行 -> 应删除重复行保留正式行
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                "VALUES(?, '重复别名', '重复别名', ?, ?)",
+                (k1, g1, TS),
+            )
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                "VALUES(9001, '重复别名', '重复别名', NULL, ?)",
+                (TS,),
+            )
+            # 3) 自冲突别名 & 断链别名 -> 均应清理
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                "VALUES(?, '主问题', '主问题', ?, ?)",
+                (k1, g1, TS),
+            )
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                "VALUES(99999, '断链别名', '断链别名', NULL, ?)",
+                (TS,),
+            )
+            # 4) 无待确认候选的孤立 pending 提及 -> 应收敛为 attached
+            m_stuck = conn.execute(
+                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
+                "VALUES(?, 1, '主问题', 'tech', ?, 'pending', ?)",
+                (pid, k1, TS),
+            ).lastrowid
+            conn.execute("PRAGMA user_version = 18")
+
+        db.init_db()
+        with closing(db.connect()) as conn:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 19)
+            all_aliases = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT front_norm, group_id FROM kp_alias ORDER BY id"
+                )
+            ]
+            self.assertEqual(
+                all_aliases,
+                [
+                    {"front_norm": "历史别名1", "group_id": g1},
+                    {"front_norm": "重复别名", "group_id": g1},
+                ],
+            )
+            self.assertEqual(
+                conn.execute("SELECT status FROM mention WHERE id = ?", (m_stuck,)).fetchone()[
+                    "status"
+                ],
+                "attached",
+            )
+
+    def test_drop_vectors_handles_load_attribute_error_and_prune_vec_orphans(self):
+        class FakeSqliteVec:
+            @staticmethod
+            def load(conn):
+                raise AttributeError("no load_extension")
+
+        with closing(db.connect()) as conn, conn:
+            gid, _ = self._seed_group_and_post(conn)
+            kp1 = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('卡1', '卡1', ?, ?, ?)",
+                (gid, TS, TS),
+            ).lastrowid
+            conn.execute("CREATE TABLE vec_kp(kp_id INTEGER PRIMARY KEY, embedding BLOB)")
+            with mock.patch.object(collect_merge, "sqlite_vec", FakeSqliteVec):
+                drop_vectors(conn, kp1)
+                self.assertEqual(
+                    collect_merge.prune_vec_orphans(conn), {"removed": 0, "kept": 0}
+                )
+
+        # 用轻量代理连接验证 prune_vec_orphans 的暂存 -> 重建 -> 恢复 -> 清理流程
+        class FakeVecConn:
+            def __init__(self, inner):
+                self._inner = inner
+                self.rebuilt_sql = None
+
+            def execute(self, sql, params=()):
+                if sql.startswith("DROP TABLE vec_kp"):
+                    return self._inner.execute("DROP TABLE vec_kp")
+                if sql.startswith("CREATE VIRTUAL TABLE vec_kp USING vec0"):
+                    self.rebuilt_sql = sql
+                    return self._inner.execute(
+                        "CREATE TABLE vec_kp(kp_id INTEGER PRIMARY KEY, embedding BLOB)"
+                    )
+                return self._inner.execute(sql, params)
+
+            def executemany(self, sql, seq):
+                return self._inner.executemany(sql, seq)
+
+            def commit(self):
+                return self._inner.commit()
+
+            @property
+            def in_transaction(self):
+                return self._inner.in_transaction
+
+        class PassSqliteVec:
+            @staticmethod
+            def load(conn):
+                return None
+
+        with closing(db.connect()) as raw_conn:
+            raw_conn.execute("DROP TABLE vec_kp")
+            raw_conn.execute(
+                "CREATE TABLE vec_kp(/* float[4] */ kp_id INTEGER PRIMARY KEY, embedding BLOB)"
+            )
+            blob = struct.pack("4f", 1.0, 0.0, 0.0, 0.0)
+            raw_conn.execute(
+                "INSERT INTO vec_kp(kp_id, embedding) VALUES(?, ?), (99999, ?)",
+                (kp1, blob, blob),
+            )
+            raw_conn.commit()
+            proxy = FakeVecConn(raw_conn)
+            with mock.patch.object(collect_merge, "sqlite_vec", PassSqliteVec):
+                res = collect_merge.prune_vec_orphans(proxy)
+            self.assertEqual(res, {"removed": 1, "kept": 1})
+            self.assertIn("embedding float[4]", proxy.rebuilt_sql)
+            self.assertEqual(
+                [r[0] for r in raw_conn.execute("SELECT kp_id FROM vec_kp")],
+                [kp1],
+            )
+            self.assertEqual(
+                raw_conn.execute("SELECT COUNT(*) FROM kp_embedding").fetchone()[0],
+                0,
+            )
 
 
 if __name__ == "__main__":

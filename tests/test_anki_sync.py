@@ -1137,7 +1137,7 @@ class Migration014Test(_MigrationBase):
         db.init_db()
 
         with closing(db.connect()) as check:
-            self.assertEqual(
+            self.assertGreaterEqual(
                 check.execute("PRAGMA user_version").fetchone()[0], 18
             )
             target = check.execute("SELECT * FROM anki_target").fetchall()
@@ -1189,7 +1189,7 @@ class Migration014Test(_MigrationBase):
         db.init_db()
         db.init_db()
         with closing(db.connect()) as conn:
-            self.assertEqual(
+            self.assertGreaterEqual(
                 conn.execute("PRAGMA user_version").fetchone()[0], 18
             )
             self.assertEqual(

@@ -61,12 +61,85 @@ def drop_vectors(conn, kp_id: int) -> None:
     if sqlite_vec is not None:
         try:
             sqlite_vec.load(conn)
-        except (sqlite3.Error, OSError):
+        except (sqlite3.Error, AttributeError, OSError):
             return
     try:
         conn.execute("DELETE FROM vec_kp WHERE kp_id = ?", (kp_id,))
     except sqlite3.Error:
         pass
+
+
+def prune_vec_orphans(conn) -> dict[str, int]:
+    """清理 vec_kp 中已删除卡片的残留向量，有清理时重建并压缩虚拟表。"""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vec_kp'"
+    ).fetchone()
+    if row is None or sqlite_vec is None:
+        return {"removed": 0, "kept": 0}
+    match = re.search(r"float\[(\d+)\]", row["sql"] or "")
+    if not match:
+        return {"removed": 0, "kept": 0}
+    dim = int(match.group(1))
+    try:
+        sqlite_vec.load(conn)
+    except (sqlite3.Error, AttributeError, OSError):
+        return {"removed": 0, "kept": 0}
+
+    live_ids = {int(item[0]) for item in conn.execute("SELECT id FROM knowledge_point")}
+    vec_ids = [int(item[0]) for item in conn.execute("SELECT kp_id FROM vec_kp")]
+    if all(kp_id in live_ids for kp_id in vec_ids):
+        return {"removed": 0, "kept": len(vec_ids)}
+
+    blob_bytes = dim * 4
+    vec_rows = conn.execute("SELECT kp_id, embedding FROM vec_kp").fetchall()
+    kept = sorted(
+        (
+            (int(item[0]), bytes(item[1]))
+            for item in vec_rows
+            if int(item[0]) in live_ids
+            and item[1] is not None
+            and len(item[1]) == blob_bytes
+        ),
+        key=lambda item: item[0],
+    )
+    removed = len(vec_rows) - len(kept)
+
+    # 先暂存有效向量到普通表并提交，避免重建虚拟表期间异常导致向量丢失
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS kp_embedding ("
+        "kp_id INTEGER PRIMARY KEY REFERENCES knowledge_point(id) ON DELETE CASCADE, "
+        "dim INTEGER NOT NULL, vector BLOB NOT NULL)"
+    )
+    conn.executemany(
+        "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?) "
+        "ON CONFLICT(kp_id) DO UPDATE SET dim = excluded.dim, "
+        "vector = excluded.vector",
+        [(kp_id, dim, blob) for kp_id, blob in kept],
+    )
+    conn.commit()
+
+    conn.execute("DROP TABLE vec_kp")
+    conn.execute(
+        "CREATE VIRTUAL TABLE vec_kp USING vec0("
+        f"kp_id INTEGER PRIMARY KEY, embedding float[{dim}] "
+        "distance_metric=cosine)"
+    )
+    if kept:
+        conn.executemany(
+            "INSERT INTO vec_kp(kp_id, embedding) VALUES(?, ?)",
+            kept,
+        )
+    conn.executemany(
+        "DELETE FROM kp_embedding WHERE kp_id = ? AND dim = ?",
+        [(kp_id, dim) for kp_id, _ in kept],
+    )
+    conn.commit()
+    if not conn.in_transaction:
+        try:
+            conn.execute("VACUUM")
+        except sqlite3.OperationalError:
+            pass
+    return {"removed": removed, "kept": len(kept)}
 
 
 class VectorStore:

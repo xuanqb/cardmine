@@ -747,9 +747,8 @@ def update_card(card_id: int, payload: CardUpdate) -> dict:
             if front_changed:
                 drop_vectors(conn, card_id)
             if target_group != current["group_id"]:
-                conn.execute(
-                    "UPDATE kp_alias SET group_id = ? WHERE owner_kp_id = ?",
-                    (target_group, card_id),
-                )
+                aliases.move_group(conn, card_id, target_group)
+            if front_changed:
+                aliases.drop_self_aliases(conn, card_id, front_norm, target_group)
 
         return _fetch_detail(conn, card_id)

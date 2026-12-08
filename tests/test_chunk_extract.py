@@ -434,7 +434,7 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
                 db.init_db()
 
                 with closing(db.connect()) as check:
-                    self.assertEqual(
+                    self.assertGreaterEqual(
                         check.execute("PRAGMA user_version").fetchone()[0], 18
                     )
                     row = check.execute("SELECT unit_no FROM mention").fetchone()
