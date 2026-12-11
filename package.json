@@ -1,0 +1,13 @@
+{
+  "name": "cardmine-dev",
+  "private": true,
+  "scripts": {
+    "lint:web": "eslint \"app/web/*.js\"",
+    "check:web": "for f in app/web/*.js; do node --check \"$f\" || exit 1; done && npm run lint:web"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.0.0",
+    "globals": "^16.0.0"
+  }
+}
