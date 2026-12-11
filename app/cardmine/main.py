@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager, closing
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -56,6 +56,19 @@ app.mount(
     StaticFiles(directory=config.MEDIA_DIR, check_dir=False),
     name="media",
 )
+
+
+@app.middleware("http")
+async def add_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static/vendor/"):
+        response.headers.setdefault("Cache-Control", "public, max-age=604800")
+    elif path.startswith("/static/") or "text/html" in (
+        response.headers.get("content-type") or ""
+    ):
+        response.headers.setdefault("Cache-Control", "no-cache")
+    return response
 
 
 @app.get("/", include_in_schema=False)

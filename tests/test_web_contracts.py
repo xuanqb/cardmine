@@ -189,6 +189,26 @@ class WebApiContractTest(unittest.TestCase):
         self.assertNotIn("mention_section", cand_items[0])
         self.assertNotIn("section", cand_items[0]["left_sources"][0])
 
+    def test_static_and_html_cache_headers_prevent_stale_assets(self):
+        html_resp = self.client.get("/posts/1")
+        self.assertEqual(html_resp.status_code, 200)
+        self.assertEqual(html_resp.headers.get("cache-control"), "no-cache")
+
+        for path in ("/static/post.js", "/static/card/chat.js"):
+            js_resp = self.client.get(path)
+            self.assertEqual(js_resp.status_code, 200)
+            self.assertEqual(js_resp.headers.get("cache-control"), "no-cache")
+            revalidated = self.client.get(
+                path, headers={"If-None-Match": js_resp.headers["etag"]}
+            )
+            self.assertEqual(revalidated.status_code, 304)
+
+        vendor_resp = self.client.get("/static/vendor/markdown-it.min.js")
+        self.assertEqual(vendor_resp.status_code, 200)
+        self.assertEqual(
+            vendor_resp.headers.get("cache-control"), "public, max-age=604800"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
