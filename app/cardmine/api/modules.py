@@ -71,6 +71,24 @@ def _subtree_ids(conn: sqlite3.Connection, path: str) -> list[int]:
     return [int(row["id"]) for row in rows]
 
 
+# 无帖子的手动导入占位来源：来源列表不展示，也不应阻塞删除；删组时一并清理。
+_MANUAL_PLACEHOLDER_FEED = (
+    "url LIKE 'manual://%' "
+    "AND NOT EXISTS (SELECT 1 FROM post p WHERE p.feed_id = feed.id)"
+)
+
+
+def _blocking_feeds(conn: sqlite3.Connection, group_id: int) -> int:
+    """统计组上真正会阻塞删除的来源；无帖子的手动导入占位来源不算。"""
+    return int(
+        conn.execute(
+            f"SELECT COUNT(*) AS value FROM feed WHERE group_id = ? "
+            f"AND NOT ({_MANUAL_PLACEHOLDER_FEED})",
+            (group_id,),
+        ).fetchone()["value"]
+    )
+
+
 def _impact(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     """返回该节点子树的卡片、子模块与已同步 Anki 卡片数。"""
     ids = _subtree_ids(conn, row["path"])
@@ -98,6 +116,7 @@ def _impact(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         "submodules": len(ids) - 1,
         "synced_cards": int(synced),
         "feeds": 0,
+        "blocking_feeds": 0,
         "targets": 0,
     }
     if is_group:
@@ -106,6 +125,7 @@ def _impact(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
                 "SELECT COUNT(*) AS value FROM feed WHERE group_id = ?", (row["id"],)
             ).fetchone()["value"]
         )
+        data["blocking_feeds"] = _blocking_feeds(conn, row["id"])
         data["targets"] = int(
             conn.execute(
                 "SELECT COUNT(*) AS value FROM group_target WHERE group_id = ?",
@@ -391,7 +411,10 @@ def merge_module(module_id: int, payload: ModuleMerge) -> dict:
 
 @router.delete("/modules/{module_id}")
 def delete_module(module_id: int) -> dict:
-    """只允许删除空节点：无子模块、无卡片；顶层组还不能被来源或同步目标引用。"""
+    """只允许删除空节点：无子模块、无卡片；顶层组还不能被来源或同步目标引用。
+
+    无帖子的手动导入占位来源（`manual://`）不阻塞删除，会随组一并清理。
+    """
     with closing(connect()) as conn, conn:
         row = _get_module(conn, module_id)
         children = int(
@@ -415,12 +438,7 @@ def delete_module(module_id: int) -> dict:
                 status_code=409, detail=f"还有 {cards} 张卡片，不能删除"
             )
         if row["parent_id"] is None:
-            feeds = int(
-                conn.execute(
-                    "SELECT COUNT(*) AS value FROM feed WHERE group_id = ?",
-                    (module_id,),
-                ).fetchone()["value"]
-            )
+            feeds = _blocking_feeds(conn, module_id)
             if feeds:
                 raise HTTPException(
                     status_code=409, detail=f"还有 {feeds} 个 RSS 来源，不能删除组"
@@ -436,9 +454,20 @@ def delete_module(module_id: int) -> dict:
                     status_code=409,
                     detail=f"还有 {targets} 个同步目标映射，不能删除组",
                 )
+            removed_feeds = conn.execute(
+                f"DELETE FROM feed WHERE group_id = ? AND {_MANUAL_PLACEHOLDER_FEED}",
+                (module_id,),
+            ).rowcount
+        else:
+            removed_feeds = 0
         detached = conn.execute(
             "UPDATE kp_alias SET module_id = NULL WHERE module_id = ?",
             (module_id,),
         ).rowcount
         conn.execute("DELETE FROM module WHERE id = ?", (module_id,))
-    return {"id": module_id, "deleted": True, "detached_aliases": detached}
+    return {
+        "id": module_id,
+        "deleted": True,
+        "detached_aliases": detached,
+        "removed_manual_feeds": removed_feeds,
+    }

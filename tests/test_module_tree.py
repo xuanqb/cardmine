@@ -63,6 +63,21 @@ class ModuleTreeApiTest(unittest.TestCase):
                 (front, front, module_id, group_id, TS, TS),
             ).lastrowid
 
+    def _feed(self, group_id: int, url: str, with_post: bool = False) -> int:
+        with closing(db.connect()) as conn, conn:
+            feed_id = conn.execute(
+                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
+                "VALUES(?, '测试来源', 0, 60, ?)",
+                (url, group_id),
+            ).lastrowid
+            if with_post:
+                conn.execute(
+                    "INSERT INTO post(guid, feed_id, title, fetched_at) "
+                    "VALUES(?, ?, '帖子', ?)",
+                    (f"post-{feed_id}", feed_id, TS),
+                )
+            return int(feed_id)
+
     def _paths(self) -> dict[int, str]:
         with closing(db.connect()) as conn:
             return {
@@ -312,25 +327,39 @@ class ModuleTreeApiTest(unittest.TestCase):
         self.assertEqual(blocked_children.status_code, 409)
         self.assertIn("子模块", blocked_children.json()["detail"])
 
-        with closing(db.connect()) as conn, conn:
-            conn.execute(
-                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
-                "VALUES('manual://group/test', '手动导入', 0, 60, ?)",
-                (group["id"],),
-            )
-        blocked_feed = self.client.delete(f"/api/modules/{group['id']}")
-        self.assertEqual(blocked_feed.status_code, 409)
-
         fed = self._group("Fed")
-        with closing(db.connect()) as conn, conn:
-            conn.execute(
-                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
-                "VALUES('manual://group/fed', '手动导入', 0, 60, ?)",
-                (fed["id"],),
+        feed_id = self._feed(fed["id"], f"manual://group/{fed['id']}")
+        impact = self.client.get(f"/api/modules/{fed['id']}/impact").json()
+        self.assertEqual(impact["feeds"], 1)
+        self.assertEqual(impact["blocking_feeds"], 0)
+        removed_feed = self.client.delete(f"/api/modules/{fed['id']}")
+        self.assertEqual(removed_feed.status_code, 200, removed_feed.text)
+        self.assertEqual(removed_feed.json()["removed_manual_feeds"], 1)
+        with closing(db.connect()) as conn:
+            self.assertIsNone(
+                conn.execute("SELECT 1 FROM feed WHERE id = ?", (feed_id,)).fetchone()
             )
-        blocked_feed = self.client.delete(f"/api/modules/{fed['id']}")
+
+        fed_posts = self._group("FedPosts")
+        self._feed(
+            fed_posts["id"],
+            f"manual://group/{fed_posts['id']}",
+            with_post=True,
+        )
+        impact = self.client.get(f"/api/modules/{fed_posts['id']}/impact").json()
+        self.assertEqual(impact["feeds"], 1)
+        self.assertEqual(impact["blocking_feeds"], 1)
+        blocked_feed = self.client.delete(f"/api/modules/{fed_posts['id']}")
         self.assertEqual(blocked_feed.status_code, 409)
         self.assertIn("来源", blocked_feed.json()["detail"])
+
+        rss = self._group("Rss")
+        self._feed(rss["id"], "https://example.com/feed.xml")
+        impact = self.client.get(f"/api/modules/{rss['id']}/impact").json()
+        self.assertEqual(impact["blocking_feeds"], 1)
+        blocked_rss = self.client.delete(f"/api/modules/{rss['id']}")
+        self.assertEqual(blocked_rss.status_code, 409)
+        self.assertIn("来源", blocked_rss.json()["detail"])
 
         mapped = self._group("Mapped")
         with closing(db.connect()) as conn, conn:

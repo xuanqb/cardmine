@@ -1183,7 +1183,9 @@ async function openDeleteModule(node) {
   const blockers = [];
   if (impact.cards) blockers.push(`${impact.cards} 张卡片`);
   if (impact.submodules) blockers.push(`${impact.submodules} 个子模块`);
-  if (impact.feeds) blockers.push(`${impact.feeds} 个 RSS 来源`);
+  if (impact.blocking_feeds) {
+    blockers.push(`${impact.blocking_feeds} 个 RSS 来源`);
+  }
   if (impact.targets) blockers.push(`${impact.targets} 个同步目标映射`);
 
   showModuleModal({
