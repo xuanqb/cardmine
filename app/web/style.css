@@ -1516,7 +1516,6 @@ a.stat-card:hover {
 .tree-row.menu-open .tree-item {
   background: var(--surface-hover);
   color: var(--text);
-  padding-right: 32px;
 }
 
 .tree-item.active,
@@ -1531,14 +1530,16 @@ a.stat-card:hover {
 
 .tree-count {
   flex: none;
+  min-width: 22px;
   padding: 0 6px;
   border-radius: 999px;
   background: var(--surface-muted);
   color: var(--text-muted);
   font-size: 11px;
   font-weight: 500;
+  text-align: center;
   font-variant-numeric: tabular-nums;
-  transition: opacity 0.12s ease;
+  transition: opacity 0.08s ease;
 }
 
 .tree-item.active .tree-count {
@@ -1581,10 +1582,10 @@ button.tree-new-group:hover:not(:disabled) {
 
 button.tree-actions {
   position: absolute;
-  right: 6px;
+  right: 8px;
   top: 50%;
   transform: translateY(-50%);
-  width: 24px;
+  width: 22px;
   height: 22px;
   padding: 0;
   border: 0;
@@ -1597,7 +1598,7 @@ button.tree-actions {
   opacity: 0;
   pointer-events: none;
   box-shadow: none;
-  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+  transition: opacity 0.08s ease, background-color 0.12s ease, color 0.12s ease;
 }
 
 .tree-row:hover .tree-count,
@@ -1626,12 +1627,6 @@ button.tree-actions:hover:not(:disabled),
     flex: 0 0 24px;
     opacity: 1;
     pointer-events: auto;
-  }
-
-  .tree-row:hover .tree-item,
-  .tree-row:focus-within .tree-item,
-  .tree-row.menu-open .tree-item {
-    padding-right: 9px;
   }
 
   .tree-row:hover .tree-count,
