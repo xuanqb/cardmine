@@ -554,15 +554,22 @@ def resolve_candidate(
 ) -> dict:
     if action not in ACTIONS:
         raise ReviewError("不支持的操作")
-    with closing(connect()) as conn, conn:
-        candidate = conn.execute(
-            "SELECT * FROM dup_candidate WHERE id = ?", (candidate_id,)
-        ).fetchone()
-        if candidate is None:
-            raise ReviewError("候选不存在", 404)
-        if candidate["status"] != "pending":
-            raise ReviewError("该候选已处理")
-        result = _resolve(conn, candidate, action, keep_side, back_mode)
+    with closing(connect()) as conn:
+        # 先拿写锁再读候选：否则并发删卡会级联删掉候选行，
+        # 后续写 review_action 时触发 FOREIGN KEY constraint failed
+        conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            candidate = conn.execute(
+                "SELECT * FROM dup_candidate WHERE id = ?", (candidate_id,)
+            ).fetchone()
+            if candidate is None:
+                raise ReviewError("候选不存在", 404)
+            if candidate["status"] != "pending":
+                raise ReviewError("该候选已处理")
+            try:
+                result = _resolve(conn, candidate, action, keep_side, back_mode)
+            except sqlite3.IntegrityError as exc:
+                raise ReviewError("候选关联的卡片已被删除，请刷新列表", 409) from exc
     return {"candidate_id": candidate_id, "action": action, **result}
 
 
