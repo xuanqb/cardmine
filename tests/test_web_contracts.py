@@ -20,6 +20,28 @@ _GET_BY_ID_RE = re.compile(r'document\.getElementById\(\s*["\']([^"\']+)["\']\s*
 _ASSIGN_ID_RE = re.compile(
     r'\.id\s*=\s*["\']([^"\']+)["\']|setAttribute\(\s*["\']id["\']\s*,\s*["\']([^"\']+)["\']\s*\)'
 )
+_ES_IMPORT_RE = re.compile(
+    r'(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["\'](\.[^"\']+)["\']'
+)
+
+
+def _collect_js_tree(entry: Path) -> list[Path]:
+    visited: list[Path] = []
+    seen: set[Path] = set()
+    stack = [entry]
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        visited.append(current)
+        if not current.exists():
+            continue
+        text = current.read_text(encoding="utf-8")
+        for rel in _ES_IMPORT_RE.findall(text):
+            target = (current.parent / rel).resolve()
+            stack.append(target)
+    return visited
 
 
 class WebStaticContractTest(unittest.TestCase):
@@ -42,18 +64,24 @@ class WebStaticContractTest(unittest.TestCase):
             for src in _SCRIPT_SRC_RE.findall(html_text):
                 if not src.startswith("/static/") or src.startswith("/static/vendor/"):
                     continue
-                js_path = WEB_DIR / src.removeprefix("/static/")
-                js_text = js_path.read_text(encoding="utf-8")
-                dynamic_ids = {
-                    first or second for first, second in _ASSIGN_ID_RE.findall(js_text)
-                }
-                called_ids = set(_GET_BY_ID_RE.findall(js_text))
-                missing = sorted(called_ids - html_ids - dynamic_ids)
-                self.assertEqual(
-                    missing,
-                    [],
-                    f"{js_path.name} 引用了 {html_path.name} 中不存在的 DOM ID: {missing}",
-                )
+                entry_js = (WEB_DIR / src.removeprefix("/static/")).resolve()
+                for js_path in _collect_js_tree(entry_js):
+                    self.assertTrue(
+                        js_path.exists(),
+                        f"{html_path.name} 引用的模块不存在: {js_path}",
+                    )
+                    js_text = js_path.read_text(encoding="utf-8")
+                    dynamic_ids = {
+                        first or second
+                        for first, second in _ASSIGN_ID_RE.findall(js_text)
+                    }
+                    called_ids = set(_GET_BY_ID_RE.findall(js_text))
+                    missing = sorted(called_ids - html_ids - dynamic_ids)
+                    self.assertEqual(
+                        missing,
+                        [],
+                        f"{js_path.name} 引用了 {html_path.name} 中不存在的 DOM ID: {missing}",
+                    )
 
 
 class WebApiContractTest(unittest.TestCase):

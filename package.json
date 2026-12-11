@@ -2,8 +2,8 @@
   "name": "cardmine-dev",
   "private": true,
   "scripts": {
-    "lint:web": "eslint \"app/web/*.js\"",
-    "check:web": "for f in app/web/*.js; do node --check \"$f\" || exit 1; done && npm run lint:web"
+    "lint:web": "eslint \"app/web/*.js\" \"app/web/card/*.js\"",
+    "check:web": "find app/web -name '*.js' ! -path 'app/web/vendor/*' -exec node --check {} + && npm run lint:web"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
