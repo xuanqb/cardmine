@@ -376,7 +376,7 @@ def _fetch_detail(conn: sqlite3.Connection, card_id: int) -> dict:
 
     variants = conn.execute(
         """
-        SELECT me.id, me.raw_text, me.section, me.status AS mention_status,
+        SELECT me.id, me.raw_text, me.status AS mention_status,
                me.created_at, p.id AS post_id, p.title AS post_title,
                p.url AS post_url, p.fetched_at
         FROM mention me

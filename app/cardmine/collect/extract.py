@@ -5,10 +5,6 @@ import re
 from ..ai import AIClient
 from ..importer.textfmt import normalize_front
 from .chunk import MAX_INPUT_CHARS, ExtractChunkSpec
-from .clean import SECTION_RE
-
-TOPICS = {"tech", "algo", "nontech"}
-SUBTYPES = {"template", "personal"}
 
 SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇面经正文（或切分片段）与已有模块列表，请抽取其中具备复习价值的面试问题。
 
@@ -25,16 +21,13 @@ SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇�
      * 背景场景 + 引发的问题 + 应对方案，或对比题（「A 和 B 有什么区别」）。
    - 仅当一行内并列多个互不相关的独立知识点时才拆成多条：
      * 例如「synchronized、volatile、ThreadLocal 分别是什么」→ 拆成 3 条；「MySQL 存储引擎、B+ 树性质、MVCC、索引失效场景」→ 拆成 4 条。
-4. topic 取值：tech（技术知识点）、algo（算法题）、nontech（非技术题）。
-5. nontech 必须给出 subtype：template（自我介绍、优缺点、职业规划、为什么选择我们等通用模板题）或 personal（介绍你的项目、项目难点等个性化经历题）；其它 topic 的 subtype 为 null。
-6. section 为该问题所属环节（一面/二面/三面/终面/总监面/HR面/技术面/项目拷打/部门/岗位/时长/算法环节/笔试），无法判断时为空字符串。
-7. context 仅在问题脱离原文会产生歧义（如依赖前文场景、代词或具体参数）时摘录精简语境（限 50 字以内）；独立概念题置为空字符串。
-8. module 优先从给定模块列表中选择最合适的路径；确实没有合适模块时，只能在「目标组」内新建子路径，且必须以目标组路径开头，禁止创建新的顶层模块或跨组。路径最多 3 级，用 / 分隔，例如 <目标组路径>/AI应用/大模型应用。
-9. 若输入包含 <context_readonly> 与 <target> 标签，只从 <target> 中抽取问题；<context_readonly> 仅用于补全代词指代或场景前提，严禁抽取其中的题目。
-10. 当前片段内语义相同的问题只输出一次，不要把同一句话拆成两条近义问法。
+4. context 仅在问题脱离原文会产生歧义（如依赖前文场景、代词或具体参数）时摘录精简语境（限 50 字以内）；独立概念题置为空字符串。
+5. module 优先从给定模块列表中选择最合适的路径；确实没有合适模块时，只能在「目标组」内新建子路径，且必须以目标组路径开头，禁止创建新的顶层模块或跨组。路径最多 3 级，用 / 分隔，例如 <目标组路径>/AI应用/大模型应用。
+6. 若输入包含 <context_readonly> 与 <target> 标签，只从 <target> 中抽取问题；<context_readonly> 仅用于补全代词指代或场景前提，严禁抽取其中的题目。
+7. 当前片段内语义相同的问题只输出一次，不要把同一句话拆成两条近义问法。
 
 只输出 JSON，格式：
-{"mentions":[{"question":"...","topic":"tech","subtype":null,"section":"一面","context":"","module":"<目标组路径>/MySQL"}]}"""
+{"mentions":[{"question":"...","context":"","module":"<目标组路径>/MySQL"}]}"""
 
 EXTRACT_SCHEMA = {
     "type": "object",
@@ -45,20 +38,11 @@ EXTRACT_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "question": {"type": "string"},
-                    "topic": {"type": "string", "enum": ["tech", "algo", "nontech"]},
-                    "subtype": {
-                        "type": ["string", "null"],
-                        "enum": ["template", "personal", None],
-                    },
-                    "section": {"type": ["string", "null"]},
                     "context": {"type": ["string", "null"]},
                     "module": {"type": "string"},
                 },
                 "required": [
                     "question",
-                    "topic",
-                    "subtype",
-                    "section",
                     "context",
                     "module",
                 ],
@@ -76,18 +60,6 @@ def _sanitize_module(value) -> str:
         return ""
     parts = [part.strip() for part in value.strip().strip("/").split("/") if part.strip()]
     return "/".join(parts[:3])
-
-
-def _sanitize_section(value) -> str | None:
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    if not value:
-        return None
-    match = SECTION_RE.match(value)
-    if match:
-        return "HR面" if match.group(1).lower().startswith("hr") else match.group(1)
-    return value[:20]
 
 
 def normalize_mentions(payload: dict, unit_no: int = 0) -> list[dict]:
@@ -108,22 +80,9 @@ def normalize_mentions(payload: dict, unit_no: int = 0) -> list[dict]:
             continue
         seen.add(key)
 
-        topic = str(item.get("topic") or "").strip().lower()
-        if topic not in TOPICS:
-            topic = "tech"
-        subtype = str(item.get("subtype") or "").strip().lower() or None
-        if topic == "nontech":
-            if subtype not in SUBTYPES:
-                subtype = "template"
-        else:
-            subtype = None
-
         mentions.append(
             {
                 "question": question[:500],
-                "topic": topic,
-                "subtype": subtype,
-                "section": _sanitize_section(item.get("section")),
                 "context": str(item.get("context") or "").strip()[:300] or None,
                 "module": _sanitize_module(item.get("module")),
                 "unit_no": int(unit_no or 0),
@@ -155,7 +114,6 @@ def _build_extract_user_prompt(
         f"作者：{post.get('author') or ''}\n"
         f"目标组：{group_path or '未分组'}\n"
         f"子篇：{chunk.unit_title or '单篇'}\n"
-        f"当前环节：{chunk.section or '未知'}\n"
         f"已有模块：\n{modules_text}\n"
         "</meta>\n\n"
         "<context_readonly>\n"

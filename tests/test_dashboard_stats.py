@@ -333,8 +333,8 @@ class DashboardStatsTest(unittest.TestCase):
             ]
             for kp_id, seq, raw, created_at in mentions:
                 conn.execute(
-                    "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
-                    "VALUES(?, ?, ?, 'tech', ?, 'attached', ?)",
+                    "INSERT INTO mention(post_id, seq, raw_text, kp_id, status, created_at) "
+                    "VALUES(?, ?, ?, ?, 'attached', ?)",
                     (post_id, seq, raw, kp_id, created_at),
                 )
 

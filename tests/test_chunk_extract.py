@@ -131,9 +131,6 @@ class ChunkSplitterTest(unittest.TestCase):
                     "mentions": [
                         {
                             "question": "问题 13 是什么？",
-                            "topic": "tech",
-                            "subtype": None,
-                            "section": "",
                             "context": "",
                             "module": "Backend/Java",
                         }
@@ -149,10 +146,15 @@ class ChunkSplitterTest(unittest.TestCase):
         )
         self.assertEqual(captured["kwargs"]["max_tokens"], 8192)
         self.assertIn("<meta>", captured["user"])
+        self.assertNotIn("当前环节", captured["user"])
         self.assertIn("<context_readonly>", captured["user"])
         self.assertIn("<target>", captured["user"])
         self.assertIn("问题 12", captured["user"])
         self.assertEqual(items[0]["unit_no"], 0)
+        self.assertEqual(
+            set(items[0].keys()),
+            {"question", "context", "module", "unit_no"},
+        )
 
 
 class CheckpointAndUnitNoTest(unittest.TestCase):
@@ -216,9 +218,6 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
             return [
                 {
                     "question": "一面问题 1？",
-                    "topic": "tech",
-                    "subtype": None,
-                    "section": "一面",
                     "context": None,
                     "module": "Backend/Java",
                     "unit_no": chunk.unit_no,
@@ -265,9 +264,6 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
             return [
                 {
                     "question": "一面问题 13？",
-                    "topic": "tech",
-                    "subtype": None,
-                    "section": "一面",
                     "context": None,
                     "module": "Backend/Java",
                     "unit_no": chunk.unit_no,
@@ -313,18 +309,12 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
                 return [
                     {
                         "question": "Redis 持久化有哪些方式？",
-                        "topic": "tech",
-                        "subtype": None,
-                        "section": "",
                         "context": None,
                         "module": "Backend/Redis",
                         "unit_no": 1,
                     },
                     {
                         "question": "Redis 持久化有哪些方式？",
-                        "topic": "tech",
-                        "subtype": None,
-                        "section": "",
                         "context": None,
                         "module": "Backend/Redis",
                         "unit_no": 1,
@@ -333,18 +323,12 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
             return [
                 {
                     "question": "Redis 持久化有哪些方式？",
-                    "topic": "tech",
-                    "subtype": None,
-                    "section": "",
                     "context": None,
                     "module": "Backend/Redis",
                     "unit_no": 2,
                 },
                 {
                     "question": "A、B 分别是什么？",
-                    "topic": "tech",
-                    "subtype": None,
-                    "section": "",
                     "context": None,
                     "module": "Backend/Redis",
                     "unit_no": 2,
@@ -441,14 +425,14 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
                     self.assertEqual(row["unit_no"], 0)
                     # 允许同一 post_id、同一 raw_text、同一 kp_id 在不同 unit_no 共存
                     check.execute(
-                        "INSERT INTO mention(post_id, unit_no, seq, raw_text, topic, kp_id, status, created_at) "
-                        "VALUES(?, 1, 2, 'Q1', 'tech', ?, 'attached', '2026-12-01T00:00:00+00:00')",
+                        "INSERT INTO mention(post_id, unit_no, seq, raw_text, kp_id, status, created_at) "
+                        "VALUES(?, 1, 2, 'Q1', ?, 'attached', '2026-12-01T00:00:00+00:00')",
                         (post_id, kp_id),
                     )
                     with self.assertRaises(sqlite3.IntegrityError):
                         check.execute(
-                            "INSERT INTO mention(post_id, unit_no, seq, raw_text, topic, kp_id, status, created_at) "
-                            "VALUES(?, 1, 3, 'Q1', 'tech', ?, 'attached', '2026-12-01T00:00:00+00:00')",
+                            "INSERT INTO mention(post_id, unit_no, seq, raw_text, kp_id, status, created_at) "
+                            "VALUES(?, 1, 3, 'Q1', ?, 'attached', '2026-12-01T00:00:00+00:00')",
                             (post_id, kp_id),
                         )
             finally:
@@ -504,12 +488,12 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
 
             # 首次出现变体：计算向量并调 1 次 LLM 复核
             m1 = conn.execute(
-                "INSERT INTO mention(post_id, unit_no, seq, raw_text, topic, status, created_at) "
-                "VALUES(?, 1, 1, '简单自我介绍一下', 'nontech', 'pending', '2026-12-07T00:00:00+00:00')",
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, status, created_at) "
+                "VALUES(?, 1, 1, '简单自我介绍一下', 'pending', '2026-12-07T00:00:00+00:00')",
                 (post_id,),
             ).lastrowid
             action1, got1 = merger.resolve(
-                "简单自我介绍一下", None, m1, "template", self.group_id
+                "简单自我介绍一下", None, m1, self.group_id
             )
             self.assertEqual((action1, got1), ("attached", kp_id))
             self.assertEqual(fake_client.embed_calls, 1)
@@ -528,12 +512,12 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
 
             # 再次出现同一变体：直接命中别名表，不调 embed、不调 LLM
             m2 = conn.execute(
-                "INSERT INTO mention(post_id, unit_no, seq, raw_text, topic, status, created_at) "
-                "VALUES(?, 2, 2, '简单自我介绍一下', 'nontech', 'pending', '2026-12-07T00:00:00+00:00')",
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, status, created_at) "
+                "VALUES(?, 2, 2, '简单自我介绍一下', 'pending', '2026-12-07T00:00:00+00:00')",
                 (post_id,),
             ).lastrowid
             action2, got2 = merger.resolve(
-                "简单自我介绍一下", None, m2, "template", self.group_id
+                "简单自我介绍一下", None, m2, self.group_id
             )
             self.assertEqual((action2, got2), ("attached", kp_id))
             self.assertEqual(fake_client.embed_calls, 1)
@@ -548,17 +532,11 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
                 "mentions": [
                     {
                         "question": "有 6 个作业如何调度？",
-                        "topic": "tech",
-                        "subtype": None,
-                        "section": "三面",
                         "context": "",
                         "module": "Backend/Java",
                     },
                     {
                         "question": "有6个作业如何调度?",
-                        "topic": "tech",
-                        "subtype": None,
-                        "section": "算法环节",
                         "context": "",
                         "module": "Backend/Java",
                     },

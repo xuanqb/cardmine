@@ -78,11 +78,10 @@ def build_user_prompt(card: dict, variants: list[dict]) -> str:
     if variants:
         lines.append("真实面经中的问法（供参考）：")
         for item in variants[:MAX_VARIANTS]:
-            section = item.get("section") or "未分环节"
             question = (item.get("raw_text") or "").strip()
             if not question:
                 continue
-            lines.append(f"- [{section}] {question}")
+            lines.append(f"- {question}")
             context = (item.get("context_md") or "").strip()
             if context:
                 lines.append(f"  上下文：{context[:MAX_CONTEXT_CHARS]}")

@@ -386,7 +386,6 @@ class Merger:
         front: str,
         module_id: int | None,
         mention_id: int,
-        subtype: str | None,
         group_id: int | None = None,
     ) -> tuple[str, int | None]:
         norm = normalize_front(front)
@@ -396,10 +395,6 @@ class Merger:
         ).fetchone()
         if row is not None:
             return "attached", row["id"]
-
-        if subtype == "personal":
-            action, kp_id, _ = self._create(front, module_id, None, group_id)
-            return action, kp_id
 
         alias_hit = aliases.find_exact(self.conn, norm, group_id)
         if alias_hit is not None:

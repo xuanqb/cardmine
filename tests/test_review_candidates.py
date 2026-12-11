@@ -78,8 +78,8 @@ class SamePostFlagTest(unittest.TestCase):
                 (question, question, group_id, TS, TS),
             ).lastrowid
             conn.execute(
-                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
-                "VALUES(?, ?, ?, 'tech', ?, 'attached', ?)",
+                "INSERT INTO mention(post_id, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, ?, ?, ?, 'attached', ?)",
                 (post_id, seq, question, kp_id, TS),
             )
             kps[question] = kp_id
@@ -172,7 +172,6 @@ class SamePostFlagTest(unittest.TestCase):
                     "post_id": left_mention["post_id"],
                     "post_title": "左面经",
                     "mention_id": left_mention["id"],
-                    "section": None,
                 }
             ],
         )
@@ -183,7 +182,6 @@ class SamePostFlagTest(unittest.TestCase):
                     "post_id": right_mention["post_id"],
                     "post_title": "右面经",
                     "mention_id": right_mention["id"],
-                    "section": None,
                 }
             ],
         )
@@ -378,8 +376,8 @@ class SamePostFlagTest(unittest.TestCase):
                 (kps["右卡"],),
             ).fetchone()
             conn.execute(
-                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
-                "VALUES(?, ?, ?, 'tech', ?, 'attached', ?)",
+                "INSERT INTO mention(post_id, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, ?, ?, ?, 'attached', ?)",
                 (
                     original["post_id"],
                     original["seq"],
@@ -406,8 +404,8 @@ class SamePostFlagTest(unittest.TestCase):
                 (kps["来源卡"],),
             ).fetchone()
             conn.execute(
-                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
-                "VALUES(?, ?, ?, 'tech', ?, 'attached', ?)",
+                "INSERT INTO mention(post_id, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, ?, ?, ?, 'attached', ?)",
                 (
                     original["post_id"],
                     original["seq"],
@@ -726,8 +724,8 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
 
     def _insert_mention(self, conn, post_id: int, seq: int, text: str) -> int:
         return conn.execute(
-            "INSERT INTO mention(post_id, seq, raw_text, topic, status, created_at) "
-            "VALUES(?, ?, ?, 'tech', 'pending', ?)",
+            "INSERT INTO mention(post_id, seq, raw_text, status, created_at) "
+            "VALUES(?, ?, ?, 'pending', ?)",
             (post_id, seq, text, TS),
         ).lastrowid
 
@@ -821,12 +819,12 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
 
             m1 = self._insert_mention(conn, post_id, 1, "已归档问题")
             self.assertEqual(
-                merger.resolve("已归档问题", None, m1, None, group_id),
+                merger.resolve("已归档问题", None, m1, group_id),
                 ("attached", archived_id),
             )
             m2 = self._insert_mention(conn, post_id, 2, "已归档精确别名")
             self.assertEqual(
-                merger.resolve("已归档精确别名", None, m2, None, group_id),
+                merger.resolve("已归档精确别名", None, m2, group_id),
                 ("attached", archived_id),
             )
 
@@ -840,7 +838,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             ):
                 m3 = self._insert_mention(conn, post_id, 3, "换个问法的归档问题")
                 self.assertEqual(
-                    merger.resolve("换个问法的归档问题", None, m3, None, group_id),
+                    merger.resolve("换个问法的归档问题", None, m3, group_id),
                     ("attached", archived_id),
                 )
 
@@ -857,7 +855,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             ):
                 m4 = self._insert_mention(conn, post_id, 4, "高分命中归档卡别名")
                 self.assertEqual(
-                    merger.resolve("高分命中归档卡别名", None, m4, None, group_id),
+                    merger.resolve("高分命中归档卡别名", None, m4, group_id),
                     ("attached", archived_id),
                 )
 
@@ -885,7 +883,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
                 ),
             ):
                 m1 = self._insert_mention(conn, post_id, 1, "高分判否转活跃")
-                action, new_id = merger.resolve("高分判否转活跃", None, m1, None, group_id)
+                action, new_id = merger.resolve("高分判否转活跃", None, m1, group_id)
             self.assertEqual(action, "candidate")
             cand = conn.execute(
                 "SELECT left_kp_id, right_kp_id FROM dup_candidate WHERE right_kp_id = ?",
@@ -907,7 +905,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
                 ),
             ):
                 m2 = self._insert_mention(conn, post_id, 2, "中分优先跳过归档")
-                action2, new2 = merger.resolve("中分优先跳过归档", None, m2, None, group_id)
+                action2, new2 = merger.resolve("中分优先跳过归档", None, m2, group_id)
             self.assertEqual(action2, "candidate")
             cand2 = conn.execute(
                 "SELECT left_kp_id, right_kp_id FROM dup_candidate WHERE right_kp_id = ?",
@@ -940,7 +938,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             # 1. 中分段只命中归档卡
             with mock.patch.object(client, "embed", return_value=[self._vec(0.84, 3)]):
                 m1 = self._insert_mention(conn, post_id, 1, "中分段归档未进队列")
-                action1, new1 = merger.resolve("中分段归档未进队列", None, m1, None, group_id)
+                action1, new1 = merger.resolve("中分段归档未进队列", None, m1, group_id)
             self.assertEqual(action1, "created")
             drop_vectors(conn, new1)
             conn.execute("DELETE FROM knowledge_point WHERE id = ?", (new1,))
@@ -952,7 +950,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             ):
                 m2 = self._insert_mention(conn, post_id, 2, "高分AI报错归档未进队列")
                 action2, new2 = merger.resolve(
-                    "高分AI报错归档未进队列", None, m2, None, group_id
+                    "高分AI报错归档未进队列", None, m2, group_id
                 )
             self.assertEqual(action2, "created")
             drop_vectors(conn, new2)
@@ -965,7 +963,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             ):
                 m3 = self._insert_mention(conn, post_id, 3, "未配Chat高分归档未进队列")
                 action3, new3 = no_chat_merger.resolve(
-                    "未配Chat高分归档未进队列", None, m3, None, group_id
+                    "未配Chat高分归档未进队列", None, m3, group_id
                 )
             self.assertEqual(action3, "created")
             drop_vectors(conn, new3)
@@ -985,7 +983,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             ):
                 m4 = self._insert_mention(conn, post_id, 4, "别名判否归档未进队列")
                 action4, new4 = merger.resolve(
-                    "别名判否归档未进队列", None, m4, None, group_id
+                    "别名判否归档未进队列", None, m4, group_id
                 )
             self.assertEqual(action4, "created")
 
@@ -1055,13 +1053,13 @@ class DataHygieneFixesTest(unittest.TestCase):
                 (gid, TS, TS),
             ).lastrowid
             m_right = conn.execute(
-                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
-                "VALUES(?, 1, '右卡', 'tech', ?, 'pending', ?)",
+                "INSERT INTO mention(post_id, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 1, '右卡', ?, 'pending', ?)",
                 (pid, k_right, TS),
             ).lastrowid
             m_third = conn.execute(
-                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
-                "VALUES(?, 2, '第三卡', 'tech', ?, 'pending', ?)",
+                "INSERT INTO mention(post_id, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 2, '第三卡', ?, 'pending', ?)",
                 (pid, k_third, TS),
             ).lastrowid
             cand1 = conn.execute(
@@ -1160,77 +1158,128 @@ class DataHygieneFixesTest(unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(self_dup, 0)
 
-    def test_migration_019_repairs_legacy_aliases_and_stuck_pending_mentions(self):
-        with closing(db.connect()) as conn, conn:
-            g1, pid = self._seed_group_and_post(conn, "后端")
-            k1 = conn.execute(
-                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
-                "VALUES('主问题', '主问题', ?, ?, ?)",
-                (g1, TS, TS),
-            ).lastrowid
-            conn.execute(
-                "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
-                "VALUES(9001, ?, 1, ?)",
-                (k1, TS),
-            )
-            # 1) 唯一直系但 group_id=NULL 的多级合并别名 -> 应修补回 g1
-            conn.execute(
-                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
-                "VALUES(9001, '历史别名1', '历史别名1', NULL, ?)",
-                (TS,),
-            )
-            # 2) 与 g1 已有别名重复的 group_id=NULL 脏行 -> 应删除重复行保留正式行
-            conn.execute(
-                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
-                "VALUES(?, '重复别名', '重复别名', ?, ?)",
-                (k1, g1, TS),
-            )
-            conn.execute(
-                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
-                "VALUES(9001, '重复别名', '重复别名', NULL, ?)",
-                (TS,),
-            )
-            # 3) 自冲突别名 & 断链别名 -> 均应清理
-            conn.execute(
-                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
-                "VALUES(?, '主问题', '主问题', ?, ?)",
-                (k1, g1, TS),
-            )
-            conn.execute(
-                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
-                "VALUES(99999, '断链别名', '断链别名', NULL, ?)",
-                (TS,),
-            )
-            # 4) 无待确认候选的孤立 pending 提及 -> 应收敛为 attached
-            m_stuck = conn.execute(
-                "INSERT INTO mention(post_id, seq, raw_text, topic, kp_id, status, created_at) "
-                "VALUES(?, 1, '主问题', 'tech', ?, 'pending', ?)",
-                (pid, k1, TS),
-            ).lastrowid
-            conn.execute("PRAGMA user_version = 18")
+    def test_migration_019_and_020_repairs_legacy_data_and_drops_mention_columns(self):
+        import sqlite3
 
-        db.init_db()
-        with closing(db.connect()) as conn:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 19)
-            all_aliases = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT front_norm, group_id FROM kp_alias ORDER BY id"
+        with tempfile.TemporaryDirectory() as mig_tmp:
+            old_db = Path(mig_tmp) / "v18.db"
+            saved_db = config.DB_PATH
+            config.DB_PATH = old_db
+            try:
+                conn = sqlite3.connect(old_db)
+                conn.row_factory = sqlite3.Row
+                for path in sorted(db.MIGRATIONS_DIR.glob("*.sql")):
+                    version = int(path.name.split("_", 1)[0])
+                    if version <= 18:
+                        conn.executescript(
+                            f"BEGIN;\n{path.read_text(encoding='utf-8')}\n"
+                            f"PRAGMA user_version = {version};\nCOMMIT;"
+                        )
+                g1, pid = self._seed_group_and_post(conn, "后端")
+                k1 = conn.execute(
+                    "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                    "VALUES('主问题', '主问题', ?, ?, ?)",
+                    (g1, TS, TS),
+                ).lastrowid
+                conn.execute(
+                    "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
+                    "VALUES(9001, ?, 1, ?)",
+                    (k1, TS),
                 )
-            ]
-            self.assertEqual(
-                all_aliases,
-                [
-                    {"front_norm": "历史别名1", "group_id": g1},
-                    {"front_norm": "重复别名", "group_id": g1},
-                ],
-            )
-            self.assertEqual(
-                conn.execute("SELECT status FROM mention WHERE id = ?", (m_stuck,)).fetchone()[
-                    "status"
-                ],
-                "attached",
-            )
+                # 1) 唯一直系但 group_id=NULL 的多级合并别名 -> 应修补回 g1
+                conn.execute(
+                    "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                    "VALUES(9001, '历史别名1', '历史别名1', NULL, ?)",
+                    (TS,),
+                )
+                # 2) 与 g1 已有别名重复的 group_id=NULL 脏行 -> 应删除重复行保留正式行
+                conn.execute(
+                    "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                    "VALUES(?, '重复别名', '重复别名', ?, ?)",
+                    (k1, g1, TS),
+                )
+                conn.execute(
+                    "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                    "VALUES(9001, '重复别名', '重复别名', NULL, ?)",
+                    (TS,),
+                )
+                # 3) 自冲突别名 & 断链别名 -> 均应清理
+                conn.execute(
+                    "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                    "VALUES(?, '主问题', '主问题', ?, ?)",
+                    (k1, g1, TS),
+                )
+                conn.execute(
+                    "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                    "VALUES(99999, '断链别名', '断链别名', NULL, ?)",
+                    (TS,),
+                )
+                # 4) 无待确认候选的孤立 pending 提及 -> 应收敛为 attached
+                m_stuck = conn.execute(
+                    "INSERT INTO mention(post_id, seq, raw_text, topic, subtype, section, kp_id, status, created_at) "
+                    "VALUES(?, 1, '主问题', 'tech', NULL, '一面', ?, 'pending', ?)",
+                    (pid, k1, TS),
+                ).lastrowid
+                conn.commit()
+                conn.close()
+
+                db.init_db()
+                with closing(db.connect()) as upgraded:
+                    self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 20)
+                    cols = {
+                        row[1]
+                        for row in upgraded.execute("PRAGMA table_info(mention)").fetchall()
+                    }
+                    self.assertFalse({"section", "topic", "subtype"} & cols)
+                    all_aliases = [
+                        dict(r)
+                        for r in upgraded.execute(
+                            "SELECT front_norm, group_id FROM kp_alias ORDER BY id"
+                        )
+                    ]
+                    self.assertEqual(
+                        all_aliases,
+                        [
+                            {"front_norm": "历史别名1", "group_id": g1},
+                            {"front_norm": "重复别名", "group_id": g1},
+                        ],
+                    )
+                    self.assertEqual(
+                        upgraded.execute("SELECT status FROM mention WHERE id = ?", (m_stuck,)).fetchone()[
+                            "status"
+                        ],
+                        "attached",
+                    )
+            finally:
+                config.DB_PATH = saved_db
+
+    def test_undo_restores_legacy_mention_snapshot_ignoring_dropped_columns(self):
+        with closing(db.connect()) as conn, conn:
+            gid, pid = self._seed_group_and_post(conn, "后端")
+            kp_id = conn.execute(
+                "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('保留卡', '保留卡', ?, ?, ?)",
+                (gid, TS, TS),
+            ).lastrowid
+            snapshot = {
+                "id": 777,
+                "post_id": pid,
+                "unit_no": 0,
+                "seq": 1,
+                "raw_text": "历史提及",
+                "context_md": None,
+                "section": "一面",
+                "topic": "tech",
+                "subtype": None,
+                "kp_id": kp_id,
+                "status": "attached",
+                "created_at": TS,
+            }
+            review._restore(conn, "mention", snapshot, "id")
+            row = conn.execute(
+                "SELECT raw_text, kp_id, status FROM mention WHERE id = 777"
+            ).fetchone()
+        self.assertEqual(dict(row), {"raw_text": "历史提及", "kp_id": kp_id, "status": "attached"})
 
     def test_drop_vectors_handles_load_attribute_error_and_prune_vec_orphans(self):
         class FakeSqliteVec:

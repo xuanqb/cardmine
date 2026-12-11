@@ -332,8 +332,8 @@ class SyncTestCase(unittest.TestCase):
             for seq in range(count):
                 conn.execute(
                     "INSERT INTO mention"
-                    " (post_id, seq, raw_text, topic, created_at, kp_id)"
-                    " VALUES(?, ?, ?, 'tech', '2026-01-01T00:00:00+00:00', ?)",
+                    " (post_id, seq, raw_text, created_at, kp_id)"
+                    " VALUES(?, ?, ?, '2026-01-01T00:00:00+00:00', ?)",
                     (post_id, seq, f"mention-{kp_id}-{seq}", kp_id),
                 )
 

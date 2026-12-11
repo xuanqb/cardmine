@@ -2670,6 +2670,17 @@ a.mention-title:hover {
   gap: 5px;
 }
 
+.badge.mention-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.badge.mention-count.is-hot {
+  border-color: rgba(5, 150, 105, 0.3);
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+  font-weight: 600;
+}
+
 button.mention-locate {
   padding: 1px 7px;
   font-size: 11px;

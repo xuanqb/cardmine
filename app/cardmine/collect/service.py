@@ -276,8 +276,6 @@ def _extract_with_checkpoints(
         for item in chunk_mentions:
             normalized = dict(item)
             normalized["unit_no"] = int(normalized.get("unit_no", chunk.unit_no) or chunk.unit_no)
-            if not normalized.get("section") and chunk.section:
-                normalized["section"] = chunk.section
             normalized_items.append(normalized)
 
         conn.execute(
@@ -409,23 +407,20 @@ def _store_mentions(
         )
         cursor = conn.execute(
             "INSERT INTO mention"
-            "(post_id, unit_no, seq, raw_text, context_md, section, topic, subtype, status, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+            "(post_id, unit_no, seq, raw_text, context_md, status, created_at) "
+            "VALUES(?, ?, ?, ?, ?, 'pending', ?)",
             (
                 post_id,
                 int(item.get("unit_no") or 0),
                 seq,
                 item["question"],
                 item["context"],
-                item["section"],
-                item["topic"],
-                item["subtype"],
                 utc_now(),
             ),
         )
         mention_id = cursor.lastrowid
         action, kp_id = merger.resolve(
-            item["question"], module_id, mention_id, item["subtype"], group_id
+            item["question"], module_id, mention_id, group_id
         )
         status = "pending" if action in ("candidate", "failed") else "attached"
         conn.execute(

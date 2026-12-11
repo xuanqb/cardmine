@@ -29,7 +29,7 @@ def _card_row(conn, card_id: int):
 def _variants(conn, card_id: int) -> list[dict]:
     rows = conn.execute(
         """
-        SELECT raw_text, section, context_md
+        SELECT raw_text, context_md
         FROM mention WHERE kp_id = ?
         ORDER BY created_at DESC, id DESC LIMIT ?
         """,

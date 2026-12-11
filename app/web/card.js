@@ -755,7 +755,6 @@ function groupVariants(variants) {
       group = {
         raw_text: raw || variant.raw_text || "",
         count: 0,
-        sections: [],
         posts: [],
         postKeys: new Set(),
       };
@@ -763,8 +762,6 @@ function groupVariants(variants) {
       groups.push(group);
     }
     group.count += 1;
-    const section = variant.section || "未分章节";
-    if (!group.sections.includes(section)) group.sections.push(section);
     const postKey = variant.post_id ? String(variant.post_id) : variant.post_title || "未知来源";
     if (!group.postKeys.has(postKey)) {
       group.postKeys.add(postKey);
@@ -803,7 +800,6 @@ function renderVariants() {
 
     const meta = document.createElement("p");
     meta.className = "variant-meta";
-    meta.append(`${group.sections.slice(0, 2).join(" / ")} · `);
     const shownPosts = group.posts.slice(0, 2);
     shownPosts.forEach((post, idx) => {
       if (idx > 0) meta.append("、");

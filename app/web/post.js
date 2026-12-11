@@ -5,12 +5,6 @@ const toast = document.getElementById("toast");
 const mentionList = document.getElementById("mention-list");
 const cleanBody = document.getElementById("clean-body");
 
-const TOPIC_LABELS = {
-  tech: "技术",
-  algo: "算法",
-  nontech: "非技术",
-};
-
 const AI_NOTICE = {
   failed: "切题失败，仍在自动重试",
   abandoned: "已放弃自动切题",
@@ -268,13 +262,6 @@ function renderMeta(post) {
   document.getElementById("post-meta").textContent = meta.join(" · ");
 }
 
-function topicLabel(mention) {
-  if (mention.topic === "nontech") {
-    return mention.subtype === "personal" ? "个人题" : "模板题";
-  }
-  return TOPIC_LABELS[mention.topic] || mention.topic;
-}
-
 function renderMentions(mentions) {
   mentionMap.clear();
   mentionList.replaceChildren();
@@ -313,21 +300,13 @@ function renderMentions(mentions) {
 
     const badges = document.createElement("div");
     badges.className = "mention-badges";
-    const topic = document.createElement("span");
-    topic.className = `badge topic-${mention.topic}`;
-    topic.textContent = topicLabel(mention);
-    badges.append(topic);
-    if (mention.section) {
-      const section = document.createElement("span");
-      section.className = "badge";
-      section.textContent = mention.section;
-      badges.append(section);
-    }
-    if (mention.status === "pending") {
-      const pending = document.createElement("span");
-      pending.className = "badge draft";
-      pending.textContent = "待确认";
-      badges.append(pending);
+    const count = Number(mention.mention_count);
+    if (mention.kp_id && Number.isFinite(count) && count > 0) {
+      const countBadge = document.createElement("span");
+      countBadge.className =
+        count >= 2 ? "badge mention-count is-hot" : "badge mention-count";
+      countBadge.textContent = `出现 ${count} 次`;
+      badges.append(countBadge);
     }
     const locateBtn = document.createElement("button");
     locateBtn.type = "button";

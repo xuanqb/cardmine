@@ -109,9 +109,7 @@ function cardPane(item, side, chosen) {
       const link = document.createElement("a");
       link.href = `/posts/${src.post_id}?mention=${src.mention_id}`;
       link.textContent = `《${src.post_title || "面经"}》`;
-      link.title = src.section
-        ? `${src.section} · 点击定位到原题和原文`
-        : "点击定位到原题和原文";
+      link.title = "点击定位到原题和原文";
       sourceEl.append(link);
     });
     if (sources.length > 2) {
@@ -329,8 +327,7 @@ function renderCandidate(item) {
   if (item.mention_text) {
     const source = document.createElement("p");
     source.className = "candidate-source";
-    const section = item.mention_section ? `${item.mention_section} · ` : "";
-    source.textContent = `${section}「${item.mention_text}」`;
+    source.textContent = `「${item.mention_text}」`;
     if (item.post_id) {
       const link = document.createElement("a");
       link.href = item.mention_id

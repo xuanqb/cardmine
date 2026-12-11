@@ -158,7 +158,7 @@ def _attach_card_sources(conn, items: list[dict]) -> None:
 
     placeholders = ", ".join("?" for _ in kp_ids)
     rows = conn.execute(
-        f"SELECT m.id AS mention_id, m.kp_id, m.raw_text, m.section, m.created_at, "
+        f"SELECT m.id AS mention_id, m.kp_id, m.raw_text, m.created_at, "
         f"p.id AS post_id, p.title AS post_title "
         f"FROM mention m JOIN post p ON p.id = m.post_id "
         f"WHERE m.kp_id IN ({placeholders}) "
@@ -197,7 +197,6 @@ def _attach_card_sources(conn, items: list[dict]) -> None:
                     "post_id": post_id,
                     "post_title": r["post_title"],
                     "mention_id": int(r["mention_id"]),
-                    "section": r["section"],
                 }
             )
         return result
@@ -255,7 +254,7 @@ def list_candidates(
                        WHERE ml.kp_id = c.left_kp_id
                          AND mr.kp_id = c.right_kp_id
                    ) AS same_post,
-                   me.raw_text AS mention_text, me.section AS mention_section,
+                   me.raw_text AS mention_text,
                    p.id AS post_id, p.title AS post_title
             FROM dup_candidate c
             JOIN knowledge_point lk ON lk.id = c.left_kp_id
@@ -301,7 +300,9 @@ def _restore(conn, table: str, row: dict, key: str) -> None:
             [row[column] for column in columns] + [row[key]],
         )
         return
-    names = list(row)
+    names = [column for column in row if column in valid]
+    if not names:
+        return
     conn.execute(
         f"INSERT INTO {table}({', '.join(names)}) "
         f"VALUES({', '.join('?' for _ in names)})",
@@ -824,18 +825,15 @@ def _copy_mentions(conn, mentions: list[dict], kp_id: int) -> list[int]:
             continue
         cursor = conn.execute(
             "INSERT INTO mention"
-            "(post_id, unit_no, seq, raw_text, context_md, section, topic, subtype, "
+            "(post_id, unit_no, seq, raw_text, context_md, "
             " kp_id, status, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'attached', ?)",
+            "VALUES(?, ?, ?, ?, ?, ?, 'attached', ?)",
             (
                 row["post_id"],
                 unit_no,
                 row["seq"],
                 row["raw_text"],
                 row["context_md"],
-                row["section"],
-                row["topic"],
-                row["subtype"],
                 kp_id,
                 row["created_at"],
             ),

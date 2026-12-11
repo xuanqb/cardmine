@@ -65,8 +65,8 @@ class SplitCardTest(unittest.TestCase):
             for seq, question in enumerate(questions, 1):
                 conn.execute(
                     "INSERT INTO mention"
-                    "(post_id, seq, raw_text, topic, kp_id, status, created_at) "
-                    "VALUES(?, ?, ?, 'tech', ?, 'attached', ?)",
+                    "(post_id, seq, raw_text, kp_id, status, created_at) "
+                    "VALUES(?, ?, ?, ?, 'attached', ?)",
                     (post_id, seq, question, kp_id, TS),
                 )
         return {"group_id": group_id, "post_id": post_id, "kp_id": kp_id}

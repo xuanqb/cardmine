@@ -279,9 +279,14 @@ def get_post(post_id: int) -> dict:
             raise HTTPException(status_code=404, detail="面经不存在")
         mentions = conn.execute(
             """
-            SELECT m.id, m.seq, m.raw_text, m.context_md, m.section, m.topic,
-                   m.subtype, m.status, kp.id AS kp_id, kp.front_md AS kp_front,
-                   kp.status AS kp_status
+            SELECT m.id, m.seq, m.raw_text, m.context_md,
+                   m.status, kp.id AS kp_id, kp.front_md AS kp_front,
+                   kp.status AS kp_status,
+                   CASE
+                       WHEN kp.id IS NOT NULL THEN (
+                           SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id
+                       )
+                   END AS mention_count
             FROM mention m LEFT JOIN knowledge_point kp ON kp.id = m.kp_id
             WHERE m.post_id = ? ORDER BY m.seq
             """,

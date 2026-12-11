@@ -42,9 +42,6 @@ AI_SETTINGS = {
 def mention(question, module="Backend/MySQL"):
     return {
         "question": question,
-        "topic": "tech",
-        "subtype": None,
-        "section": "一面",
         "context": "",
         "module": module,
     }
@@ -334,6 +331,32 @@ class ManualImportTest(unittest.TestCase):
         self.assertIn("补全向量", phases)
         self.assertIn("AI 切题", phases)
         self.assertIn("归并题目", phases)
+
+    def test_get_post_returns_mention_count_and_omits_dropped_fields(self):
+        from cardmine.api.collect import get_post
+
+        q_hot = "MySQL 索引为什么用 B+ 树"
+        q_once = "Redis 持久化机制有哪些"
+        first = self.run_import("字节一面", "原文1", [mention(q_hot), mention(q_once)])
+        self.run_import("字节二面", "原文2", [mention(q_hot)])
+
+        with closing(db.connect()) as conn, conn:
+            conn.execute(
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 0, 3, '未关联题', NULL, 'pending', '2026-12-11T00:00:00+00:00')",
+                (first["post_id"],),
+            )
+
+        detail = get_post(first["post_id"])
+        by_text = {item["raw_text"]: item for item in detail["mentions"]}
+        self.assertEqual(by_text[q_hot]["mention_count"], 2)
+        self.assertEqual(by_text[q_once]["mention_count"], 1)
+        self.assertIsNone(by_text["未关联题"]["kp_id"])
+        self.assertIsNone(by_text["未关联题"]["mention_count"])
+        for item in detail["mentions"]:
+            self.assertNotIn("topic", item)
+            self.assertNotIn("subtype", item)
+            self.assertNotIn("section", item)
 
 
 if __name__ == "__main__":
