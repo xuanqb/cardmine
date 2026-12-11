@@ -68,6 +68,7 @@ let moduleMenuAnchor = null;
 let moduleModalSubmit = null;
 let moduleModalBusy = false;
 let cardMoveBusy = false;
+let cardMoveTargetId = null;
 
 const FILTER_KEY = "cardmine.cards.filters";
 const SELECTION_KEY = "cardmine.cards.selection";
@@ -275,7 +276,6 @@ function buildTree(nodes, depth = 0) {
       const moduleId = Number(node.id);
       const collapsed = collapsedModules.has(moduleId);
       wrapper.classList.toggle("collapsed", collapsed);
-      toggle.textContent = collapsed ? "▸" : "▾";
       toggle.setAttribute("aria-expanded", String(!collapsed));
       toggle.setAttribute(
         "aria-label",
@@ -289,7 +289,6 @@ function buildTree(nodes, depth = 0) {
           collapsedModules.delete(moduleId);
         }
         saveCollapsedModules();
-        toggle.textContent = isCollapsed ? "▸" : "▾";
         toggle.setAttribute("aria-expanded", String(!isCollapsed));
         toggle.setAttribute(
           "aria-label",
@@ -703,6 +702,9 @@ function collectSubtreeIds(node) {
 
 function closeModuleMenu() {
   if (moduleMenu) moduleMenu.remove();
+  if (moduleMenuAnchor) {
+    moduleMenuAnchor.closest(".tree-row")?.classList.remove("menu-open");
+  }
   moduleMenu = null;
   moduleMenuAnchor = null;
 }
@@ -745,11 +747,11 @@ function toggleModuleMenu(node, anchor) {
   document.body.appendChild(menu);
 
   const rect = anchor.getBoundingClientRect();
-  const width = menu.offsetWidth || 168;
-  const height = menu.offsetHeight || 160;
+  const width = menu.offsetWidth || 144;
+  const height = menu.offsetHeight || 152;
   const left = Math.max(
     8,
-    Math.min(rect.left, window.innerWidth - width - 8),
+    Math.min(rect.right - width, window.innerWidth - width - 8),
   );
   const top =
     rect.bottom + height + 8 <= window.innerHeight
@@ -758,17 +760,18 @@ function toggleModuleMenu(node, anchor) {
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
 
+  anchor.closest(".tree-row")?.classList.add("menu-open");
   moduleMenu = menu;
   moduleMenuAnchor = anchor;
 }
 
 function moduleField(labelText, control) {
-  const label = document.createElement("label");
-  label.className = "module-field";
+  const wrapper = document.createElement("div");
+  wrapper.className = "module-field";
   const text = document.createElement("span");
   text.textContent = labelText;
-  label.append(text, control);
-  return label;
+  wrapper.append(text, control);
+  return wrapper;
 }
 
 function moduleNameInput(value = "") {
@@ -793,15 +796,77 @@ function impactLine(impact) {
   return parts.join(" · ");
 }
 
-function impactSummary(impact) {
+function impactSummary(impact, isWarning = false) {
   const box = document.createElement("div");
-  box.className = "module-impact";
+  box.className = isWarning ? "module-impact warning" : "module-impact";
   const title = document.createElement("span");
-  title.textContent = "影响范围：";
+  title.className = "module-impact-title";
+  title.textContent = isWarning ? "当前阻塞项" : "影响范围";
   const detail = document.createElement("span");
   detail.textContent = impactLine(impact);
   box.append(title, detail);
   return box;
+}
+
+function renderModulePicker(container, items, initialId, onChange) {
+  container.replaceChildren();
+  let selectedId = initialId;
+  if (!items.some((item) => item.id === selectedId)) {
+    selectedId = items[0] ? items[0].id : null;
+  }
+
+  const syncActive = () => {
+    container.querySelectorAll(".module-picker-item").forEach((button) => {
+      const active = Number(button.dataset.moduleId) === selectedId;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", String(active));
+    });
+  };
+
+  for (const item of items) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "module-picker-item";
+    button.setAttribute("role", "option");
+    button.dataset.moduleId = String(item.id);
+    button.style.paddingLeft = `${10 + item.depth * 16}px`;
+
+    const main = document.createElement("span");
+    main.className = "module-picker-main";
+    const nameEl = document.createElement("span");
+    nameEl.className = "module-picker-name";
+    nameEl.textContent = item.name;
+    main.appendChild(nameEl);
+
+    if (item.depth > 0 && item.path.includes("/")) {
+      const parentPath = item.path
+        .slice(0, item.path.lastIndexOf("/"))
+        .replaceAll("/", " / ");
+      const pathEl = document.createElement("span");
+      pathEl.className = "module-picker-path";
+      pathEl.textContent = parentPath;
+      main.appendChild(pathEl);
+    }
+
+    const countEl = document.createElement("span");
+    countEl.className = "tree-count";
+    countEl.textContent = item.card_count;
+
+    button.append(main, countEl);
+    button.addEventListener("click", () => {
+      selectedId = item.id;
+      syncActive();
+      onChange(selectedId);
+    });
+    container.appendChild(button);
+  }
+
+  syncActive();
+  const activeEl = container.querySelector(".module-picker-item.active");
+  if (activeEl && typeof activeEl.scrollIntoView === "function") {
+    activeEl.scrollIntoView({ block: "nearest" });
+  }
+  return selectedId;
 }
 
 function appendModuleError(message) {
@@ -818,6 +883,7 @@ function showModuleModal(config) {
   moduleModalBody.replaceChildren();
   moduleModalConfirm.textContent = config.confirmLabel || "确定";
   moduleModalConfirm.disabled = Boolean(config.confirmDisabled);
+  moduleModalConfirm.classList.toggle("danger", Boolean(config.confirmDanger));
   moduleModalSubmit = config.submit || null;
   if (config.render) config.render(moduleModalBody);
   moduleModal.hidden = false;
@@ -830,6 +896,7 @@ function showModuleModal(config) {
 function closeModuleModal() {
   if (moduleModalBusy) return;
   moduleModal.hidden = true;
+  moduleModalConfirm.classList.remove("danger");
   moduleModalBody.replaceChildren();
   moduleModalSubmit = null;
 }
@@ -844,6 +911,7 @@ async function confirmModuleModal() {
     const done = await moduleModalSubmit();
     if (done !== false) {
       moduleModal.hidden = true;
+      moduleModalConfirm.classList.remove("danger");
       moduleModalBody.replaceChildren();
       moduleModalSubmit = null;
     }
@@ -963,40 +1031,68 @@ async function openMoveModule(node) {
     return;
   }
 
-  const modeSelect = document.createElement("select");
-  const moveOption = document.createElement("option");
-  moveOption.value = "move";
-  moveOption.textContent = "移动到所选模块下（同名子模块会自动合并）";
-  const mergeOption = document.createElement("option");
-  mergeOption.value = "merge";
-  mergeOption.textContent = "合并到所选模块（递归并入并删除源模块）";
-  modeSelect.append(moveOption, mergeOption);
-
-  const targetSelect = document.createElement("select");
-  for (const item of candidates) {
-    const option = document.createElement("option");
-    option.value = String(item.id);
-    option.textContent = `${"\u3000".repeat(item.depth)}${item.path.replaceAll("/", " / ")}`;
-    targetSelect.appendChild(option);
-  }
+  let mode = "move";
   const defaultParent = moduleIndex.get(node.id)?.parentId;
-  if (defaultParent !== null && defaultParent !== undefined) {
-    targetSelect.value = String(defaultParent);
-  }
+  let targetId =
+    defaultParent !== null && defaultParent !== undefined
+      ? defaultParent
+      : candidates[0].id;
+
+  const modeGroup = document.createElement("div");
+  modeGroup.className = "module-mode-group";
+  const modeButtons = [
+    {
+      value: "move",
+      title: "移动到目标下方",
+      desc: "保留当前模块层级；若撞名则合并",
+    },
+    {
+      value: "merge",
+      title: "合并到目标节点",
+      desc: "递归并入卡片与子模块并删源节点",
+    },
+  ].map((opt) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "module-mode-btn";
+    const titleEl = document.createElement("span");
+    titleEl.textContent = opt.title;
+    const descEl = document.createElement("span");
+    descEl.textContent = opt.desc;
+    btn.append(titleEl, descEl);
+    btn.addEventListener("click", () => {
+      mode = opt.value;
+      syncModeButtons();
+      refreshPreview();
+    });
+    modeGroup.appendChild(btn);
+    return { value: opt.value, btn };
+  });
+
+  const syncModeButtons = () => {
+    for (const entry of modeButtons) {
+      entry.btn.classList.toggle("active", entry.value === mode);
+    }
+  };
+  syncModeButtons();
+
+  const picker = document.createElement("div");
+  picker.className = "module-picker";
+  picker.setAttribute("role", "listbox");
+  picker.setAttribute("aria-label", "目标模块");
 
   const preview = document.createElement("div");
   preview.className = "module-impact";
   preview.textContent = "选择目标后显示影响范围";
 
   const refreshPreview = async () => {
-    const targetId = Number(targetSelect.value);
     if (!targetId) return;
     const endpoint =
-      modeSelect.value === "merge"
+      mode === "merge"
         ? `/api/modules/${node.id}/merge`
         : `/api/modules/${node.id}/move`;
     const body =
-      modeSelect.value === "merge"
+      mode === "merge"
         ? { target_id: targetId, dry_run: true }
         : { target_parent_id: targetId, dry_run: true };
     try {
@@ -1005,46 +1101,55 @@ async function openMoveModule(node) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const parts = [
+      preview.replaceChildren();
+      preview.className = "module-impact";
+      const titleEl = document.createElement("span");
+      titleEl.className = "module-impact-title";
+      titleEl.textContent = result.target_path
+        ? `目标路径：${result.target_path.replaceAll("/", " / ")}`
+        : "影响范围";
+      const detailParts = [
         `${result.cards} 张卡片`,
         `${result.submodules} 个子模块`,
         `${result.synced_cards} 张已同步 Anki`,
       ];
-      if (result.target_path) {
-        parts.unshift(`目标：${result.target_path.replaceAll("/", " / ")}`);
-      }
-      if (result.merge) parts.push("将递归合并并删除源模块");
-      preview.textContent = parts.join(" · ");
+      if (result.merge) detailParts.push("将递归合并并删除源模块");
+      const detailEl = document.createElement("span");
+      detailEl.textContent = detailParts.join(" · ");
+      preview.append(titleEl, detailEl);
       moduleModalConfirm.disabled = false;
     } catch (error) {
+      preview.className = "module-impact warning";
       preview.textContent = error.message || "无法预览影响范围";
       moduleModalConfirm.disabled = true;
     }
   };
-  modeSelect.addEventListener("change", refreshPreview);
-  targetSelect.addEventListener("change", refreshPreview);
+
+  targetId = renderModulePicker(picker, candidates, targetId, (nextId) => {
+    targetId = nextId;
+    refreshPreview();
+  });
 
   showModuleModal({
-    title: "移动 / 合并子模块",
+    title: `移动 / 合并「${node.name}」`,
     hint: `只能在「${groupNode.path.replaceAll("/", " / ")}」组内调整结构，跨组移动或顶层组合并会被拒绝。`,
     confirmLabel: "确认执行",
     render: (body) => {
       body.append(
-        moduleField("方式", modeSelect),
-        moduleField("目标模块", targetSelect),
+        moduleField("操作方式", modeGroup),
+        moduleField("目标模块", picker),
         preview,
       );
       refreshPreview();
     },
     submit: async () => {
-      const targetId = Number(targetSelect.value);
       if (!targetId) return false;
       const endpoint =
-        modeSelect.value === "merge"
+        mode === "merge"
           ? `/api/modules/${node.id}/merge`
           : `/api/modules/${node.id}/move`;
       const body =
-        modeSelect.value === "merge"
+        mode === "merge"
           ? { target_id: targetId }
           : { target_parent_id: targetId };
       const result = await window.cm.fetchJSON(endpoint, {
@@ -1082,13 +1187,14 @@ async function openDeleteModule(node) {
   if (impact.targets) blockers.push(`${impact.targets} 个同步目标映射`);
 
   showModuleModal({
-    title: node.parent_id === null ? "删除组" : "删除子模块",
+    title: node.parent_id === null ? `删除组「${node.name}」` : `删除子模块「${node.name}」`,
     hint: blockers.length
       ? `无法删除：仍有 ${blockers.join("、")}。请先迁移或清理后再删除。`
       : "只允许删除空节点。删除后不可恢复，历史合并别名会解除该模块关联但保留组归属。",
-    confirmLabel: "删除",
+    confirmLabel: "确认删除",
     confirmDisabled: blockers.length > 0,
-    render: (body) => body.appendChild(impactSummary(impact)),
+    confirmDanger: blockers.length === 0,
+    render: (body) => body.appendChild(impactSummary(impact, blockers.length > 0)),
     submit: async () => {
       if (blockers.length) return false;
       await window.cm.fetchJSON(`/api/modules/${node.id}`, {
@@ -1122,14 +1228,16 @@ async function openCardModuleModal() {
     showToast("未找到卡片所属的组", true);
     return;
   }
-  cardModuleSelect.replaceChildren();
-  for (const item of window.cm.flattenModules([groupNode])) {
-    const option = document.createElement("option");
-    option.value = String(item.id);
-    option.textContent = `${"\u3000".repeat(item.depth)}${item.path.replaceAll("/", " / ")}`;
-    cardModuleSelect.appendChild(option);
-  }
-  if (detail.module_id) cardModuleSelect.value = String(detail.module_id);
+  const items = window.cm.flattenModules([groupNode]);
+  cardMoveTargetId = renderModulePicker(
+    cardModuleSelect,
+    items,
+    detail.module_id || groupNode.id,
+    (nextId) => {
+      cardMoveTargetId = nextId;
+    },
+  );
+  cardModuleConfirm.disabled = !cardMoveTargetId;
   cardModuleModal.hidden = false;
 }
 
@@ -1139,7 +1247,7 @@ function closeCardModuleModal() {
 }
 
 async function confirmCardModuleMove() {
-  const moduleId = Number(cardModuleSelect.value);
+  const moduleId = Number(cardMoveTargetId);
   if (!moduleId || cardMoveBusy || selectedIds.size === 0) return;
   cardMoveBusy = true;
   cardModuleConfirm.disabled = true;

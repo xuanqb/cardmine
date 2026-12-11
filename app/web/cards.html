@@ -188,13 +188,15 @@
   </div>
 
   <div class="modal-backdrop" id="card-module-modal" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="card-module-modal-title">
+    <div class="modal module-modal" role="dialog" aria-modal="true" aria-labelledby="card-module-modal-title">
       <h2 id="card-module-modal-title">移动所选卡片</h2>
       <p class="modal-hint">只能移动到所选卡片所属组内的模块；跨组移动会破坏组内去重边界。</p>
-      <label class="module-field">
-        <span>目标模块</span>
-        <select id="card-module-select" size="8"></select>
-      </label>
+      <div class="module-modal-body">
+        <div class="module-field">
+          <span class="module-field-label">目标模块</span>
+          <div class="module-picker" id="card-module-select" role="listbox" aria-label="目标模块"></div>
+        </div>
+      </div>
       <div class="modal-actions">
         <button type="button" class="ghost" id="card-module-cancel">取消</button>
         <button type="button" id="card-module-confirm">移动到该模块</button>
