@@ -281,7 +281,24 @@ def list_candidates(
     }
 
 
+def _module_ref_exists(conn, module_id) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM module WHERE id = ?", (module_id,)).fetchone()
+        is not None
+    )
+
+
+def _sanitize_module_refs(conn, table: str, row: dict) -> None:
+    """快照里的模块/组已被删除时置空，避免撤销历史操作触发外键失败。"""
+    if table not in ("knowledge_point", "kp_alias"):
+        return
+    for column in ("module_id", "group_id"):
+        if row.get(column) is not None and not _module_ref_exists(conn, row[column]):
+            row[column] = None
+
+
 def _restore(conn, table: str, row: dict, key: str) -> None:
+    _sanitize_module_refs(conn, table, row)
     exists = conn.execute(
         f"SELECT 1 FROM {table} WHERE {key} = ?", (row[key],)
     ).fetchone()

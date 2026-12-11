@@ -35,6 +35,21 @@ const mergeOptions = document.getElementById("merge-options");
 const mergeWarnings = document.getElementById("merge-warnings");
 const mergeCancel = document.getElementById("merge-cancel");
 const mergeConfirm = document.getElementById("merge-confirm");
+const newGroupButton = document.getElementById("new-group-button");
+const moveModuleButton = document.getElementById("move-module-button");
+const moduleModal = document.getElementById("module-modal");
+const moduleModalTitle = document.getElementById("module-modal-title");
+const moduleModalHint = document.getElementById("module-modal-hint");
+const moduleModalBody = document.getElementById("module-modal-body");
+const moduleModalCancel = document.getElementById("module-modal-cancel");
+const moduleModalConfirm = document.getElementById("module-modal-confirm");
+const cardModuleModal = document.getElementById("card-module-modal");
+const cardModuleSelect = document.getElementById("card-module-select");
+const cardModuleCancel = document.getElementById("card-module-cancel");
+const cardModuleConfirm = document.getElementById("card-module-confirm");
+
+const MODULE_NAME_MAX = 40;
+const MODULE_NAME_HINT = "名称不能为空、最长 40 个字符，且不能包含 / 或 ::。";
 
 const selectedIds = new Set();
 let archiveBusy = false;
@@ -47,6 +62,12 @@ let mergeBusy = false;
 let deleteUnclaimedNotes = false;
 let lastCheckedIndex = null;
 let renderedItems = [];
+let moduleIndex = new Map();
+let moduleMenu = null;
+let moduleMenuAnchor = null;
+let moduleModalSubmit = null;
+let moduleModalBusy = false;
+let cardMoveBusy = false;
 
 const FILTER_KEY = "cardmine.cards.filters";
 const SELECTION_KEY = "cardmine.cards.selection";
@@ -232,6 +253,17 @@ function buildTree(nodes, depth = 0) {
       loadCards();
     });
 
+    const actions = document.createElement("button");
+    actions.type = "button";
+    actions.className = "tree-actions";
+    actions.textContent = "⋯";
+    actions.setAttribute("aria-label", `${node.name} 的更多操作`);
+    actions.setAttribute("aria-haspopup", "menu");
+    actions.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleModuleMenu(node, actions);
+    });
+
     const children = node.children || [];
     if (children.length) {
       const childBox = document.createElement("div");
@@ -264,12 +296,12 @@ function buildTree(nodes, depth = 0) {
           `${isCollapsed ? "展开" : "折叠"} ${node.name}`,
         );
       });
-      row.append(toggle, button);
+      row.append(toggle, button, actions);
     } else {
       toggle.classList.add("tree-toggle-empty");
       toggle.tabIndex = -1;
       toggle.setAttribute("aria-hidden", "true");
-      row.append(toggle, button);
+      row.append(toggle, button, actions);
       wrapper.appendChild(row);
     }
 
@@ -395,6 +427,12 @@ function updateSelectionUI() {
     : count
       ? `标记已整理（${count}）`
       : "标记已整理";
+  moveModuleButton.disabled = count === 0 || cardMoveBusy;
+  moveModuleButton.textContent = cardMoveBusy
+    ? "移动中…"
+    : count
+      ? `移动模块（${count}）`
+      : "移动模块";
   selectionInfo.hidden = count === 0;
   selectionCount.textContent = String(count);
   clearSelectionButton.hidden = count === 0;
@@ -619,6 +657,7 @@ async function loadCards() {
 async function loadModules() {
   try {
     const tree = await window.cm.fetchJSON("/api/modules");
+    moduleIndex = indexModules(tree);
     treeBox.replaceChildren(buildTree(tree));
     if (
       state.moduleId !== null &&
@@ -629,7 +668,508 @@ async function loadModules() {
     }
     setActiveTreeById(state.moduleId);
   } catch (error) {
-    treeBox.textContent = "目录加载失败";
+    treeBox.textContent = "模块加载失败";
+  }
+}
+
+function indexModules(nodes, parentId = null, depth = 0) {
+  const index = new Map();
+  for (const node of nodes) {
+    index.set(node.id, { node, parentId, depth });
+    const children = indexModules(node.children || [], node.id, depth + 1);
+    for (const [key, value] of children) index.set(key, value);
+  }
+  return index;
+}
+
+function rootGroupNode(moduleId) {
+  let current = moduleId;
+  for (let guard = 0; guard < 64; guard += 1) {
+    const entry = moduleIndex.get(current);
+    if (!entry) return null;
+    if (entry.parentId === null) return entry.node;
+    current = entry.parentId;
+  }
+  return null;
+}
+
+function collectSubtreeIds(node) {
+  const ids = new Set([node.id]);
+  for (const child of node.children || []) {
+    for (const id of collectSubtreeIds(child)) ids.add(id);
+  }
+  return ids;
+}
+
+function closeModuleMenu() {
+  if (moduleMenu) moduleMenu.remove();
+  moduleMenu = null;
+  moduleMenuAnchor = null;
+}
+
+function toggleModuleMenu(node, anchor) {
+  if (moduleMenu && moduleMenuAnchor === anchor) {
+    closeModuleMenu();
+    return;
+  }
+  closeModuleMenu();
+
+  const isGroup = node.parent_id === null;
+  const items = [
+    { label: "新建子模块", run: () => openCreateSubmodule(node) },
+    { label: "重命名", run: () => openRenameModule(node) },
+  ];
+  if (!isGroup) {
+    items.push({ label: "移动 / 合并到…", run: () => openMoveModule(node) });
+  }
+  items.push({ label: "删除", danger: true, run: () => openDeleteModule(node) });
+
+  const menu = document.createElement("div");
+  menu.className = "module-menu";
+  menu.setAttribute("role", "menu");
+  for (const item of items) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = item.danger
+      ? "module-menu-item danger"
+      : "module-menu-item";
+    button.setAttribute("role", "menuitem");
+    button.textContent = item.label;
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeModuleMenu();
+      item.run();
+    });
+    menu.appendChild(button);
+  }
+  document.body.appendChild(menu);
+
+  const rect = anchor.getBoundingClientRect();
+  const width = menu.offsetWidth || 168;
+  const height = menu.offsetHeight || 160;
+  const left = Math.max(
+    8,
+    Math.min(rect.left, window.innerWidth - width - 8),
+  );
+  const top =
+    rect.bottom + height + 8 <= window.innerHeight
+      ? rect.bottom + 4
+      : Math.max(8, rect.top - height - 4);
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+
+  moduleMenu = menu;
+  moduleMenuAnchor = anchor;
+}
+
+function moduleField(labelText, control) {
+  const label = document.createElement("label");
+  label.className = "module-field";
+  const text = document.createElement("span");
+  text.textContent = labelText;
+  label.append(text, control);
+  return label;
+}
+
+function moduleNameInput(value = "") {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = MODULE_NAME_MAX;
+  input.value = value;
+  input.placeholder = "例如：Java 并发";
+  input.autocomplete = "off";
+  return input;
+}
+
+function impactLine(impact) {
+  const parts = [
+    `${impact.cards} 张卡片`,
+    `${impact.submodules} 个子模块`,
+    `${impact.synced_cards} 张已同步 Anki`,
+  ];
+  if (impact.is_group) {
+    parts.push(`${impact.feeds} 个 RSS 来源`, `${impact.targets} 个同步目标映射`);
+  }
+  return parts.join(" · ");
+}
+
+function impactSummary(impact) {
+  const box = document.createElement("div");
+  box.className = "module-impact";
+  const title = document.createElement("span");
+  title.textContent = "影响范围：";
+  const detail = document.createElement("span");
+  detail.textContent = impactLine(impact);
+  box.append(title, detail);
+  return box;
+}
+
+function appendModuleError(message) {
+  const error = document.createElement("p");
+  error.className = "merge-error module-error";
+  error.textContent = message;
+  moduleModalBody.appendChild(error);
+}
+
+function showModuleModal(config) {
+  moduleModalTitle.textContent = config.title;
+  moduleModalHint.textContent = config.hint || "";
+  moduleModalHint.hidden = !config.hint;
+  moduleModalBody.replaceChildren();
+  moduleModalConfirm.textContent = config.confirmLabel || "确定";
+  moduleModalConfirm.disabled = Boolean(config.confirmDisabled);
+  moduleModalSubmit = config.submit || null;
+  if (config.render) config.render(moduleModalBody);
+  moduleModal.hidden = false;
+  const focusTarget = moduleModalBody.querySelector(
+    "input, select, textarea, button",
+  );
+  if (focusTarget) focusTarget.focus();
+}
+
+function closeModuleModal() {
+  if (moduleModalBusy) return;
+  moduleModal.hidden = true;
+  moduleModalBody.replaceChildren();
+  moduleModalSubmit = null;
+}
+
+async function confirmModuleModal() {
+  if (moduleModalBusy || !moduleModalSubmit) return;
+  moduleModalBusy = true;
+  moduleModalConfirm.disabled = true;
+  const label = moduleModalConfirm.textContent;
+  moduleModalConfirm.textContent = "处理中…";
+  try {
+    const done = await moduleModalSubmit();
+    if (done !== false) {
+      moduleModal.hidden = true;
+      moduleModalBody.replaceChildren();
+      moduleModalSubmit = null;
+    }
+  } catch (error) {
+    appendModuleError(error.message || "操作失败");
+  } finally {
+    moduleModalBusy = false;
+    if (!moduleModal.hidden) {
+      moduleModalConfirm.disabled = false;
+      moduleModalConfirm.textContent = label;
+    }
+  }
+}
+
+function openCreateGroup() {
+  const input = moduleNameInput();
+  showModuleModal({
+    title: "新建组",
+    hint: `组是独立的题库范围，组内去重与 Anki 同步相互隔离。${MODULE_NAME_HINT}`,
+    confirmLabel: "新建组",
+    render: (body) => body.appendChild(moduleField("组名", input)),
+    submit: async () => {
+      const name = input.value.trim();
+      if (!name) {
+        input.focus();
+        return false;
+      }
+      const result = await window.cm.fetchJSON("/api/modules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      showToast(`已新建组「${result.name}」`);
+      await loadModules();
+      await loadCards();
+      return true;
+    },
+  });
+}
+
+function openCreateSubmodule(node) {
+  const input = moduleNameInput();
+  showModuleModal({
+    title: "新建子模块",
+    hint: `将在「${node.path.replaceAll("/", " / ")}」下新建子模块。${MODULE_NAME_HINT}`,
+    confirmLabel: "新建",
+    render: (body) => body.appendChild(moduleField("子模块名称", input)),
+    submit: async () => {
+      const name = input.value.trim();
+      if (!name) {
+        input.focus();
+        return false;
+      }
+      const result = await window.cm.fetchJSON("/api/modules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, parent_id: node.id }),
+      });
+      showToast(`已新建子模块「${result.path.replaceAll("/", " / ")}」`);
+      await loadModules();
+      await loadCards();
+      return true;
+    },
+  });
+}
+
+async function openRenameModule(node) {
+  let impact;
+  try {
+    impact = await window.cm.fetchJSON(`/api/modules/${node.id}/impact`);
+  } catch (error) {
+    showToast(error.message || "读取模块信息失败", true);
+    return;
+  }
+  const input = moduleNameInput(node.name);
+  showModuleModal({
+    title: `重命名${node.parent_id === null ? "组" : "子模块"}`,
+    hint:
+      "重命名会级联更新所有子模块路径；路径变化留待下次推送同步到 Anki。" +
+      MODULE_NAME_HINT,
+    confirmLabel: "保存",
+    render: (body) => {
+      body.append(moduleField("名称", input), impactSummary(impact));
+    },
+    submit: async () => {
+      const name = input.value.trim();
+      if (!name) {
+        input.focus();
+        return false;
+      }
+      const result = await window.cm.fetchJSON(`/api/modules/${node.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      showToast(`已重命名为「${result.name}」`);
+      await loadModules();
+      await loadCards();
+      return true;
+    },
+  });
+}
+
+async function openMoveModule(node) {
+  const groupNode = rootGroupNode(node.id);
+  if (!groupNode) {
+    showToast("未找到所属组，无法移动", true);
+    return;
+  }
+  const excluded = collectSubtreeIds(node);
+  const candidates = window.cm
+    .flattenModules([groupNode])
+    .filter((item) => !excluded.has(item.id));
+
+  if (candidates.length === 0) {
+    showToast("组内没有可移动到的目标模块", true);
+    return;
+  }
+
+  const modeSelect = document.createElement("select");
+  const moveOption = document.createElement("option");
+  moveOption.value = "move";
+  moveOption.textContent = "移动到所选模块下（同名子模块会自动合并）";
+  const mergeOption = document.createElement("option");
+  mergeOption.value = "merge";
+  mergeOption.textContent = "合并到所选模块（递归并入并删除源模块）";
+  modeSelect.append(moveOption, mergeOption);
+
+  const targetSelect = document.createElement("select");
+  for (const item of candidates) {
+    const option = document.createElement("option");
+    option.value = String(item.id);
+    option.textContent = `${"\u3000".repeat(item.depth)}${item.path.replaceAll("/", " / ")}`;
+    targetSelect.appendChild(option);
+  }
+  const defaultParent = moduleIndex.get(node.id)?.parentId;
+  if (defaultParent !== null && defaultParent !== undefined) {
+    targetSelect.value = String(defaultParent);
+  }
+
+  const preview = document.createElement("div");
+  preview.className = "module-impact";
+  preview.textContent = "选择目标后显示影响范围";
+
+  const refreshPreview = async () => {
+    const targetId = Number(targetSelect.value);
+    if (!targetId) return;
+    const endpoint =
+      modeSelect.value === "merge"
+        ? `/api/modules/${node.id}/merge`
+        : `/api/modules/${node.id}/move`;
+    const body =
+      modeSelect.value === "merge"
+        ? { target_id: targetId, dry_run: true }
+        : { target_parent_id: targetId, dry_run: true };
+    try {
+      const result = await window.cm.fetchJSON(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const parts = [
+        `${result.cards} 张卡片`,
+        `${result.submodules} 个子模块`,
+        `${result.synced_cards} 张已同步 Anki`,
+      ];
+      if (result.target_path) {
+        parts.unshift(`目标：${result.target_path.replaceAll("/", " / ")}`);
+      }
+      if (result.merge) parts.push("将递归合并并删除源模块");
+      preview.textContent = parts.join(" · ");
+      moduleModalConfirm.disabled = false;
+    } catch (error) {
+      preview.textContent = error.message || "无法预览影响范围";
+      moduleModalConfirm.disabled = true;
+    }
+  };
+  modeSelect.addEventListener("change", refreshPreview);
+  targetSelect.addEventListener("change", refreshPreview);
+
+  showModuleModal({
+    title: "移动 / 合并子模块",
+    hint: `只能在「${groupNode.path.replaceAll("/", " / ")}」组内调整结构，跨组移动或顶层组合并会被拒绝。`,
+    confirmLabel: "确认执行",
+    render: (body) => {
+      body.append(
+        moduleField("方式", modeSelect),
+        moduleField("目标模块", targetSelect),
+        preview,
+      );
+      refreshPreview();
+    },
+    submit: async () => {
+      const targetId = Number(targetSelect.value);
+      if (!targetId) return false;
+      const endpoint =
+        modeSelect.value === "merge"
+          ? `/api/modules/${node.id}/merge`
+          : `/api/modules/${node.id}/move`;
+      const body =
+        modeSelect.value === "merge"
+          ? { target_id: targetId }
+          : { target_parent_id: targetId };
+      const result = await window.cm.fetchJSON(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (result.merged_into) {
+        showToast(
+          `已并入「${result.target_path.replaceAll("/", " / ")}」并删除源模块`,
+        );
+        if (state.moduleId === node.id) state.moduleId = result.merged_into;
+      } else {
+        showToast(`已移动到「${result.target_path.replaceAll("/", " / ")}」`);
+      }
+      await loadModules();
+      await loadCards();
+      return true;
+    },
+  });
+}
+
+async function openDeleteModule(node) {
+  let impact;
+  try {
+    impact = await window.cm.fetchJSON(`/api/modules/${node.id}/impact`);
+  } catch (error) {
+    showToast(error.message || "读取模块信息失败", true);
+    return;
+  }
+  const blockers = [];
+  if (impact.cards) blockers.push(`${impact.cards} 张卡片`);
+  if (impact.submodules) blockers.push(`${impact.submodules} 个子模块`);
+  if (impact.feeds) blockers.push(`${impact.feeds} 个 RSS 来源`);
+  if (impact.targets) blockers.push(`${impact.targets} 个同步目标映射`);
+
+  showModuleModal({
+    title: node.parent_id === null ? "删除组" : "删除子模块",
+    hint: blockers.length
+      ? `无法删除：仍有 ${blockers.join("、")}。请先迁移或清理后再删除。`
+      : "只允许删除空节点。删除后不可恢复，历史合并别名会解除该模块关联但保留组归属。",
+    confirmLabel: "删除",
+    confirmDisabled: blockers.length > 0,
+    render: (body) => body.appendChild(impactSummary(impact)),
+    submit: async () => {
+      if (blockers.length) return false;
+      await window.cm.fetchJSON(`/api/modules/${node.id}`, {
+        method: "DELETE",
+      });
+      showToast(`已删除「${node.name}」`);
+      if (state.moduleId === node.id) state.moduleId = null;
+      await loadModules();
+      await loadCards();
+      return true;
+    },
+  });
+}
+
+async function openCardModuleModal() {
+  if (cardMoveBusy || selectedIds.size === 0) return;
+  const ids = [...selectedIds];
+  let detail;
+  try {
+    detail = await window.cm.fetchJSON(`/api/cards/${ids[0]}`);
+  } catch (error) {
+    showToast(error.message || "读取卡片信息失败", true);
+    return;
+  }
+  if (detail.group_id === null || detail.group_id === undefined) {
+    showToast("所选卡片未归入任何组，无法移动模块", true);
+    return;
+  }
+  const groupNode = rootGroupNode(detail.group_id);
+  if (!groupNode) {
+    showToast("未找到卡片所属的组", true);
+    return;
+  }
+  cardModuleSelect.replaceChildren();
+  for (const item of window.cm.flattenModules([groupNode])) {
+    const option = document.createElement("option");
+    option.value = String(item.id);
+    option.textContent = `${"\u3000".repeat(item.depth)}${item.path.replaceAll("/", " / ")}`;
+    cardModuleSelect.appendChild(option);
+  }
+  if (detail.module_id) cardModuleSelect.value = String(detail.module_id);
+  cardModuleModal.hidden = false;
+}
+
+function closeCardModuleModal() {
+  if (cardMoveBusy) return;
+  cardModuleModal.hidden = true;
+}
+
+async function confirmCardModuleMove() {
+  const moduleId = Number(cardModuleSelect.value);
+  if (!moduleId || cardMoveBusy || selectedIds.size === 0) return;
+  cardMoveBusy = true;
+  cardModuleConfirm.disabled = true;
+  cardModuleConfirm.textContent = "移动中…";
+  try {
+    const result = await window.cm.fetchJSON("/api/cards/move", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids: [...selectedIds], module_id: moduleId }),
+    });
+    removeFromSelection([
+      ...result.updated_ids,
+      ...result.skipped_ids,
+      ...result.failed.map((item) => item.id),
+    ]);
+    const parts = [`已移动 ${result.updated_ids.length} 张`];
+    if (result.skipped_ids.length) {
+      parts.push(`跳过 ${result.skipped_ids.length} 张（已在该模块）`);
+    }
+    if (result.failed.length) parts.push(`${result.failed.length} 张不存在`);
+    showToast(parts.join("，"));
+    cardModuleModal.hidden = true;
+    await loadModules();
+    await loadCards();
+  } catch (error) {
+    showToast(error.message || "移动失败", true);
+  } finally {
+    cardMoveBusy = false;
+    cardModuleConfirm.disabled = false;
+    cardModuleConfirm.textContent = "移动到该模块";
   }
 }
 
@@ -900,6 +1440,8 @@ nextButton.addEventListener("click", () => {
 mergeButton.addEventListener("click", openMergeModal);
 archiveButton.addEventListener("click", archiveSelected);
 readyButton.addEventListener("click", markSelectedReady);
+moveModuleButton.addEventListener("click", openCardModuleModal);
+newGroupButton.addEventListener("click", openCreateGroup);
 selectAllButton.addEventListener("click", selectAllFiltered);
 clearSelectionButton.addEventListener("click", () => {
   selectedIds.clear();
@@ -916,8 +1458,36 @@ mergeConfirm.addEventListener("click", confirmMerge);
 mergeModal.addEventListener("click", (event) => {
   if (event.target === mergeModal) closeMergeModal();
 });
+moduleModalCancel.addEventListener("click", closeModuleModal);
+moduleModalConfirm.addEventListener("click", confirmModuleModal);
+moduleModal.addEventListener("click", (event) => {
+  if (event.target === moduleModal) closeModuleModal();
+});
+moduleModalBody.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.tagName === "INPUT") {
+    event.preventDefault();
+    confirmModuleModal();
+  }
+});
+cardModuleCancel.addEventListener("click", closeCardModuleModal);
+cardModuleConfirm.addEventListener("click", confirmCardModuleMove);
+cardModuleModal.addEventListener("click", (event) => {
+  if (event.target === cardModuleModal) closeCardModuleModal();
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!moduleMenu) return;
+  if (moduleMenu.contains(event.target)) return;
+  if (event.target.closest && event.target.closest(".tree-actions")) return;
+  closeModuleMenu();
+});
+window.addEventListener("resize", closeModuleMenu);
+window.addEventListener("scroll", closeModuleMenu, true);
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !mergeModal.hidden) closeMergeModal();
+  if (event.key !== "Escape") return;
+  if (!mergeModal.hidden) closeMergeModal();
+  if (!moduleModal.hidden) closeModuleModal();
+  if (!cardModuleModal.hidden) closeCardModuleModal();
+  closeModuleMenu();
 });
 
 restoreState();

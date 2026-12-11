@@ -89,7 +89,7 @@
         <div class="page-header">
           <div>
             <h1 class="page-title">卡片库</h1>
-            <p class="page-desc">按模块目录浏览、筛选、合并或批量整理面经知识卡片。</p>
+            <p class="page-desc">按组与模块浏览、筛选、合并或批量整理面经知识卡片。</p>
           </div>
           <div class="page-actions">
             <a class="button-link" href="/review">去重审核</a>
@@ -99,7 +99,10 @@
 
         <div class="cards-layout">
           <aside class="panel tree-panel">
-            <h2>模块目录</h2>
+            <div class="tree-panel-head">
+              <h2>组与模块</h2>
+              <button type="button" class="tree-new-group" id="new-group-button">+ 新建组</button>
+            </div>
             <button class="tree-item tree-all active" id="tree-all">
               <span>全部卡片</span>
             </button>
@@ -134,6 +137,7 @@
                   已选 <strong id="selection-count">0</strong> 张卡片
                 </span>
                 <button type="button" class="ghost" id="merge-button" disabled>合并所选</button>
+                <button type="button" class="ghost" id="move-module-button" disabled>移动模块</button>
                 <button type="button" class="ghost" id="ready-button" disabled>标记已整理</button>
                 <button type="button" class="ghost" id="archive-button" disabled>归档所选</button>
                 <div class="batch-actions-right">
@@ -167,6 +171,33 @@
       <div class="modal-actions">
         <button type="button" class="ghost" id="merge-cancel">取消</button>
         <button type="button" id="merge-confirm">确认合并</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="module-modal" hidden>
+    <div class="modal module-modal" role="dialog" aria-modal="true" aria-labelledby="module-modal-title">
+      <h2 id="module-modal-title">新建组</h2>
+      <p class="modal-hint" id="module-modal-hint"></p>
+      <div class="module-modal-body" id="module-modal-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="ghost" id="module-modal-cancel">取消</button>
+        <button type="button" id="module-modal-confirm">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="card-module-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="card-module-modal-title">
+      <h2 id="card-module-modal-title">移动所选卡片</h2>
+      <p class="modal-hint">只能移动到所选卡片所属组内的模块；跨组移动会破坏组内去重边界。</p>
+      <label class="module-field">
+        <span>目标模块</span>
+        <select id="card-module-select" size="8"></select>
+      </label>
+      <div class="modal-actions">
+        <button type="button" class="ghost" id="card-module-cancel">取消</button>
+        <button type="button" id="card-module-confirm">移动到该模块</button>
       </div>
     </div>
   </div>

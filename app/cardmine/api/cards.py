@@ -533,6 +533,67 @@ class CardArchive(BaseModel):
     dry_run: bool = False
 
 
+class CardModuleMove(BaseModel):
+    ids: list[int] = Field(min_length=1)
+    module_id: int = Field(ge=1)
+
+
+@router.post("/cards/move")
+def move_cards(payload: CardModuleMove) -> dict:
+    """把选择集中的卡片批量移动到同组的另一个模块。"""
+    ids = list(dict.fromkeys(payload.ids))
+    placeholders = ",".join("?" for _ in ids)
+
+    with closing(connect()) as conn, conn:
+        module = conn.execute(
+            "SELECT id, path FROM module WHERE id = ?", (payload.module_id,)
+        ).fetchone()
+        if module is None:
+            raise HTTPException(status_code=400, detail="目标模块不存在")
+        target_group = groups.root_of(conn, payload.module_id)
+
+        rows = conn.execute(
+            f"SELECT id, group_id, module_id FROM knowledge_point "
+            f"WHERE id IN ({placeholders})",
+            ids,
+        ).fetchall()
+        found = {row["id"]: row for row in rows}
+        missing = [card_id for card_id in ids if card_id not in found]
+
+        current_groups = {row["group_id"] for row in rows}
+        if len(current_groups) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="所选卡片分属多个组，批量移动模块只能在同组内进行",
+            )
+        if rows and next(iter(current_groups)) != target_group:
+            raise HTTPException(
+                status_code=400,
+                detail="目标模块与所选卡片不属于同一组，无法批量移动",
+            )
+
+        updated = [
+            row["id"] for row in rows if row["module_id"] != payload.module_id
+        ]
+        skipped = [
+            row["id"] for row in rows if row["module_id"] == payload.module_id
+        ]
+        if updated:
+            now = utc_now()
+            update_placeholders = ",".join("?" for _ in updated)
+            conn.execute(
+                f"UPDATE knowledge_point SET module_id = ?, updated_at = ? "
+                f"WHERE id IN ({update_placeholders})",
+                [payload.module_id, now, *updated],
+            )
+
+    return {
+        "updated_ids": updated,
+        "skipped_ids": skipped,
+        "failed": [{"id": card_id, "reason": "卡片不存在"} for card_id in missing],
+    }
+
+
 @router.post("/cards/archive")
 def archive_cards(payload: CardArchive) -> dict:
     ids = list(dict.fromkeys(payload.ids))

@@ -9,3 +9,13 @@
   - `app/cardmine/anki/`：多目标对等同步与 AnkiConnect 集成。
   - `app/cardmine/ai/`：LLM 客户端、AI 答案生成与多轮对话线程。
   - `app/cardmine/api/` 与 `app/web/`：FastAPI 接口与无构建原生 HTML/JS 页面。
+
+## Agent skills
+
+### Issue tracker
+
+Local markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` + `docs/adr/`). See `docs/agents/domain.md`.
