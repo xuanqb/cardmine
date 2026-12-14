@@ -237,24 +237,32 @@ function backModeControl(item) {
 }
 
 function parseCandidateReason(raw) {
-  let text = (raw || "").trim();
-  if (!text || text.includes("未 AI 复核")) {
-    return { aiStatus: "none", text: "" };
-  }
-  text = text
+  const source = (raw || "").trim();
+  if (!source) return { aiStatus: "none", text: "" };
+
+  // 别名命中的候选可能两张卡毫无关系，别名线索必须留下来解释这次匹配
+  const aliasMatch = source.match(/与已合并来源「([\s\S]*?)」/);
+  const aliasNote = aliasMatch ? `匹配到别名「${aliasMatch[1]}」` : "";
+  const withAlias = (text) =>
+    aliasNote ? (text ? `${text}（${aliasNote}）` : aliasNote) : text;
+
+  const text = source
+    .replace(/（未 AI 复核；与已合并来源「[\s\S]*?」相似）/g, "")
+    .replace(/（未 AI 复核）/g, "")
     .replace(/^与已合并来源「[\s\S]*?」相似度\s*\d+(?:\.\d+)?(?:；\s*)?/, "")
     .replace(/（与已合并来源「[\s\S]*?」相似）$/, "")
     .trim();
+
+  if (source.includes("未 AI 复核")) {
+    return { aiStatus: "none", text: aliasNote };
+  }
   if (text.startsWith("LLM 复核失败")) {
-    return { aiStatus: "failed", text };
+    return { aiStatus: "failed", text: withAlias(text) };
   }
-  if (!text) {
-    return { aiStatus: "none", text: "" };
+  if (!text || /^相似度\s*\d+(?:\.\d+)?$/.test(text)) {
+    return { aiStatus: "none", text: aliasNote };
   }
-  if (/^相似度\s*\d+(?:\.\d+)?$/.test(text)) {
-    return { aiStatus: "none", text: "" };
-  }
-  return { aiStatus: "done", text };
+  return { aiStatus: "done", text: withAlias(text) };
 }
 
 function renderCandidate(item) {

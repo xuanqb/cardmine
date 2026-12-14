@@ -960,6 +960,7 @@ def split_card(card_id: int, items: list[dict], bind_index: int = 0) -> dict:
                         now,
                     ),
                 ).lastrowid
+                aliases.clear_stale_card_refs(conn, target_id)
                 drop_vectors(conn, target_id)
                 created_ids.append(target_id)
             copied_mention_ids.extend(_copy_mentions(conn, mentions, target_id))

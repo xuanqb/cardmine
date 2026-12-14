@@ -561,6 +561,7 @@ class Merger:
             )
             kp_id = cursor.lastrowid
             created = True
+            aliases.clear_stale_card_refs(self.conn, kp_id)
         except sqlite3.IntegrityError:
             row = self.conn.execute(
                 "SELECT id FROM knowledge_point WHERE front_norm = ? AND group_id IS ?",

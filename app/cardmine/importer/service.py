@@ -159,6 +159,7 @@ def _import_package(package: Package, notify: Progress) -> ImportReport:
                         now,
                     ),
                 )
+                aliases.clear_stale_card_refs(conn, cursor.lastrowid)
                 existing[key] = (cursor.lastrowid, back_md)
                 report.cards_new += 1
 

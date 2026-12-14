@@ -71,6 +71,69 @@ class SplitCardTest(unittest.TestCase):
                 )
         return {"group_id": group_id, "post_id": post_id, "kp_id": kp_id}
 
+    def test_split_does_not_inherit_refs_of_reused_card_id(self):
+        seed = self._seed("SSE 与 WebSocket 有什么区别？AI 应用为什么选择 SSE 而不是 WebSocket？")
+        with closing(db.connect()) as conn, conn:
+            dead = conn.execute(
+                "INSERT INTO knowledge_point"
+                "(front_md, front_norm, group_id, status, origin, created_at, updated_at) "
+                "VALUES('旧卡', '旧卡', ?, 'draft', 'crawl', ?, ?)",
+                (seed["group_id"], TS, TS),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
+                "VALUES(?, ?, 1, ?)",
+                (dead, seed["kp_id"], TS),
+            )
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, created_at) "
+                "VALUES(?, '旧卡别名', '旧卡别名', ?, ?)",
+                (dead, seed["group_id"], TS),
+            )
+            conn.execute(
+                "INSERT INTO anki_sync(kp_id, target_id, anki_note_id) VALUES(?, 1, 4242)",
+                (dead,),
+            )
+            # 删掉当前最大 id，下一次插入会复用这个 rowid
+            conn.execute("DELETE FROM knowledge_point WHERE id = ?", (dead,))
+
+        result = review.split_card(
+            seed["kp_id"],
+            [
+                {"front_md": "SSE 与 WebSocket 有什么区别？", "back_md": None},
+                {"front_md": "为什么大模型流式输出用 SSE？", "back_md": None},
+            ],
+            bind_index=0,
+        )
+        reused = result["created_ids"][0]
+        self.assertEqual(reused, dead, "用例前提：拆出的卡片复用了已删除卡片的 rowid")
+
+        with closing(db.connect()) as conn:
+            self.assertIsNone(
+                conn.execute(
+                    "SELECT 1 FROM kp_merge_edge "
+                    "WHERE source_kp_id = ? OR survivor_kp_id = ?",
+                    (reused, reused),
+                ).fetchone(),
+                "新卡片不能继承已删除卡片的合并链",
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) AS value FROM kp_alias WHERE owner_kp_id = ?",
+                    (reused,),
+                ).fetchone()["value"],
+                0,
+                "新卡片不能继承已删除卡片的别名",
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) AS value FROM anki_sync WHERE kp_id = ?",
+                    (reused,),
+                ).fetchone()["value"],
+                0,
+                "新卡片不能继承已删除卡片的 Anki 同步状态",
+            )
+
     def test_split_creates_children_and_copies_mentions(self):
         seed = self._seed("线程池的工作原理、核心参数及拒绝策略是什么？")
         result = review.split_card(

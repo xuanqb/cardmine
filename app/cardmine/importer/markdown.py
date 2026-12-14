@@ -415,6 +415,7 @@ def _import_questions(
                     now,
                 ),
             )
+            aliases.clear_stale_card_refs(conn, cursor.lastrowid)
             existing[front_norm] = (cursor.lastrowid, question.back, "manual")
             report.cards_new += 1
 

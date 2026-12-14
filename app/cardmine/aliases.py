@@ -88,6 +88,26 @@ def resolve_owner(conn, kp_id: int | None) -> int | None:
     return current
 
 
+def clear_stale_card_refs(conn, kp_id: int) -> None:
+    """新建卡片前清掉指向该 id 的残留引用。
+
+    卡片 id 是普通 INTEGER PRIMARY KEY，删除最大行后新行会复用同一个 rowid。
+    kp_merge_edge 与 kp_alias 没有外键约束，卡片被合并删除后仍会留存，
+    不清理就会把复用 id 的新卡片错认成旧卡片：别名错挂、过期合并链、
+    以及继承旧卡的 Anki 同步与候选。
+    """
+    conn.execute(
+        "DELETE FROM kp_merge_edge WHERE source_kp_id = ? OR survivor_kp_id = ?",
+        (kp_id, kp_id),
+    )
+    conn.execute("DELETE FROM kp_alias WHERE owner_kp_id = ?", (kp_id,))
+    conn.execute("DELETE FROM anki_sync WHERE kp_id = ?", (kp_id,))
+    conn.execute(
+        "DELETE FROM dup_candidate WHERE left_kp_id = ? OR right_kp_id = ?",
+        (kp_id, kp_id),
+    )
+
+
 def record_merge(
     conn,
     action_id: int,

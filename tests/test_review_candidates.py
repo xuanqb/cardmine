@@ -1158,7 +1158,7 @@ class DataHygieneFixesTest(unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(self_dup, 0)
 
-    def test_migration_019_and_020_repairs_legacy_data_and_drops_mention_columns(self):
+    def test_migration_019_to_021_repairs_legacy_data_and_drops_mention_columns(self):
         import sqlite3
 
         with tempfile.TemporaryDirectory() as mig_tmp:
@@ -1185,6 +1185,17 @@ class DataHygieneFixesTest(unittest.TestCase):
                     "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
                     "VALUES(9001, ?, 1, ?)",
                     (k1, TS),
+                )
+                k2 = conn.execute(
+                    "INSERT INTO knowledge_point(front_md, front_norm, group_id, created_at, updated_at) "
+                    "VALUES('副问题', '副问题', ?, ?, ?)",
+                    (g1, TS, TS),
+                ).lastrowid
+                # 5) source 卡片仍存在的过期合并链（id 被复用）-> 应清理
+                conn.execute(
+                    "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
+                    "VALUES(?, ?, 2, ?)",
+                    (k2, k1, TS),
                 )
                 # 1) 唯一直系但 group_id=NULL 的多级合并别名 -> 应修补回 g1
                 conn.execute(
@@ -1225,7 +1236,19 @@ class DataHygieneFixesTest(unittest.TestCase):
 
                 db.init_db()
                 with closing(db.connect()) as upgraded:
-                    self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 20)
+                    self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 21)
+                    self.assertIsNone(
+                        upgraded.execute(
+                            "SELECT 1 FROM kp_merge_edge WHERE source_kp_id = ?", (k2,)
+                        ).fetchone(),
+                        "source 卡片仍存在的过期合并链应被清理",
+                    )
+                    self.assertIsNotNone(
+                        upgraded.execute(
+                            "SELECT 1 FROM kp_merge_edge WHERE source_kp_id = 9001"
+                        ).fetchone(),
+                        "已删除卡片的合并链应保留",
+                    )
                     cols = {
                         row[1]
                         for row in upgraded.execute("PRAGMA table_info(mention)").fetchall()

@@ -1393,6 +1393,7 @@ def _import_note(
             (front, back, norm, module_id, int(group["id"]), now, now),
         )
         kp_id = int(cursor.lastrowid)
+        aliases.clear_stale_card_refs(conn, kp_id)
         _upsert_sync(
             conn,
             kp_id,
