@@ -377,17 +377,84 @@
                   <span class="pane-actions">
                     <button
                       type="button"
-                      class="ghost"
+                      class="pane-tool-btn"
                       id="media-upload-button"
+                      title="上传本地图片或音频（也可直接粘贴或拖拽到编辑区）"
                     >
-                      插入图片
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <rect
+                          x="3"
+                          y="3"
+                          width="18"
+                          height="18"
+                          rx="2"
+                          ry="2"
+                        />
+                        <circle cx="8.5" cy="8.5" r="1.5" />
+                        <polyline points="21 15 16 10 5 21" />
+                      </svg>
+                      <span class="pane-tool-label">上传图片</span>
                     </button>
-                    <button type="button" class="ghost" id="media-url-button">
-                      插入图片链接
+                    <button
+                      type="button"
+                      class="pane-tool-btn"
+                      id="media-url-button"
+                      title="从 http/https 图片链接下载并插入（也可直接粘贴链接）"
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"
+                        />
+                        <path
+                          d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
+                        />
+                      </svg>
+                      <span class="pane-tool-label">图片链接</span>
                     </button>
                   </span>
                 </div>
-                <textarea id="back-input"></textarea>
+                <div class="editor-surface" id="editor-surface">
+                  <textarea id="back-input"></textarea>
+                  <div class="editor-drop-overlay" aria-hidden="true">
+                    <div class="editor-drop-card">
+                      <svg
+                        width="22"
+                        height="22"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.8"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                        <polyline points="17 8 12 3 7 8" />
+                        <line x1="12" y1="3" x2="12" y2="15" />
+                      </svg>
+                      <span>松开以上传并插入图片 / 音频</span>
+                    </div>
+                  </div>
+                </div>
               </div>
               <div class="preview-pane">
                 <div class="pane-title"><span>预览</span></div>
@@ -438,6 +505,39 @@
       </form>
       <p class="ai-error" id="ai-error" hidden></p>
     </aside>
+
+    <div class="modal-backdrop" id="media-url-modal" hidden>
+      <div
+        class="modal media-url-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="media-url-title"
+      >
+        <h2 id="media-url-title">插入图片链接</h2>
+        <p class="modal-hint">
+          输入 http/https 图片地址，系统会下载到本地媒体库并插入 Markdown 引用。
+        </p>
+        <form id="media-url-form" class="media-url-form" novalidate>
+          <label class="field">
+            <span>图片链接</span>
+            <input
+              type="url"
+              id="media-url-input"
+              placeholder="https://example.com/diagram.png"
+              autocomplete="off"
+              required
+            />
+          </label>
+          <p class="media-url-error" id="media-url-error" hidden></p>
+          <div class="modal-actions">
+            <button type="button" class="ghost" id="media-url-cancel">
+              取消
+            </button>
+            <button type="submit" id="media-url-confirm">下载并插入</button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <div class="modal-backdrop" id="split-modal" hidden>
       <div

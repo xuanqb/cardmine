@@ -84,6 +84,38 @@ class WebStaticContractTest(unittest.TestCase):
                         f"{js_path.name} 引用了 {html_path.name} 中不存在的 DOM ID: {missing}",
                     )
 
+    def test_modals_follow_accessible_contract_and_card_editor_structure(self):
+        modal_re = re.compile(
+            r'<div[^>]*class="[^"]*\bmodal-backdrop\b[^"]*"[^>]*>'
+            r'\s*<div[^>]*class="[^"]*\bmodal\b[^"]*"[^>]*>',
+            re.DOTALL,
+        )
+        for html_path in sorted(WEB_DIR.glob("*.html")):
+            html_text = html_path.read_text(encoding="utf-8")
+            html_ids = set(_HTML_ID_RE.findall(html_text))
+            for match in modal_re.finditer(html_text):
+                block = match.group(0)
+                self.assertIn("hidden", block, f"{html_path.name} modal-backdrop 缺少初始 hidden")
+                self.assertIn('role="dialog"', block, f"{html_path.name} modal 缺少 role=dialog")
+                self.assertIn('aria-modal="true"', block, f"{html_path.name} modal 缺少 aria-modal=true")
+                labelledby = re.search(r'aria-labelledby="([^"]+)"', block)
+                self.assertIsNotNone(labelledby, f"{html_path.name} modal 缺少 aria-labelledby")
+                self.assertIn(
+                    labelledby.group(1),
+                    html_ids,
+                    f"{html_path.name} modal aria-labelledby 引用了不存在的 ID",
+                )
+
+        card_html = (WEB_DIR / "card.html").read_text(encoding="utf-8")
+        self.assertRegex(
+            card_html,
+            r'class="editor-pane"[\s\S]*class="pane-title"[\s\S]*class="editor-surface"[\s\S]*id="back-input"',
+        )
+        self.assertRegex(
+            card_html,
+            r'class="preview-pane"[\s\S]*class="pane-title"',
+        )
+
 
 class WebApiContractTest(unittest.TestCase):
     def setUp(self):

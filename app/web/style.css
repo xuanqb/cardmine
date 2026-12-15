@@ -2342,7 +2342,9 @@ body.editor-page .app-main {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 28px;
   margin-bottom: 6px;
   color: var(--text-muted);
   font-size: 11.5px;
@@ -2351,15 +2353,96 @@ body.editor-page .app-main {
 }
 
 .pane-actions {
-  display: flex;
-  gap: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.pane-actions button.ghost {
-  padding: 4px 10px;
+button.pane-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
   letter-spacing: 0;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: none;
+}
+
+button.pane-tool-btn svg {
+  flex: none;
+  color: var(--text-muted);
+  transition: color 0.15s ease;
+}
+
+button.pane-tool-btn:where(:hover:not(:disabled)) {
+  border-color: var(--border);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+button.pane-tool-btn:where(:hover:not(:disabled)) svg {
+  color: var(--brand);
+}
+
+button.pane-tool-btn[aria-busy="true"] {
+  border-color: var(--border);
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+.editor-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border-radius: 8px;
+}
+
+.editor-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  border: 2px dashed var(--brand);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(2px);
+  color: var(--brand-strong);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.editor-surface.is-drag-over .editor-drop-overlay {
+  opacity: 1;
+}
+
+.editor-surface.is-drag-over .CodeMirror,
+.editor-surface.is-drag-over #back-input {
+  border-color: var(--brand);
+}
+
+.editor-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
 }
 
 #back-input,
@@ -2368,6 +2451,11 @@ body.editor-page .app-main {
   flex: 1;
   height: auto;
   min-height: 0;
+}
+
+.editor-surface #back-input,
+.editor-surface .CodeMirror {
+  height: 100%;
 }
 
 .CodeMirror {
@@ -2750,22 +2838,35 @@ body.drawer-instant .app-main {
 }
 
 .markdown-body .media-missing {
-  display: inline-block;
-  padding: 2px 8px;
-  border: 1px dashed var(--danger);
-  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border: 1px dashed rgba(220, 38, 38, 0.38);
+  border-radius: 7px;
+  background: var(--danger-soft);
   color: var(--danger);
   font-size: 12px;
+  line-height: 1.4;
 }
 
 .markdown-body .media-missing .link-button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
+  padding: 2px 8px;
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text);
   font: inherit;
-  text-decoration: underline;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-decoration: none;
   box-shadow: none;
+}
+
+.markdown-body .media-missing .link-button:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--surface);
+  color: var(--danger);
 }
 
 .markdown-body a {
@@ -3805,6 +3906,26 @@ button.mention-locate {
   gap: 8px;
 }
 
+.media-url-modal {
+  width: min(460px, 100%);
+}
+
+.media-url-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.media-url-form .field {
+  margin-bottom: 0;
+}
+
+.media-url-error {
+  margin: -4px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
 /* ---------- 拆卡 Modal ---------- */
 
 .split-modal {
@@ -4670,11 +4791,17 @@ button.mention-locate {
     flex: none;
   }
 
+  body.editor-page .editor-surface,
   body.editor-page .CodeMirror,
   body.editor-page #back-input,
   body.editor-page .preview-pane .markdown-body {
     flex: none;
     height: 42vh;
+  }
+
+  body.editor-page .editor-surface .CodeMirror,
+  body.editor-page .editor-surface #back-input {
+    height: 100%;
   }
 }
 
@@ -4847,6 +4974,10 @@ button.mention-locate {
     color: #c4b5fd;
     border-color: rgba(196, 181, 253, 0.3);
     background: rgba(167, 139, 250, 0.12);
+  }
+
+  .editor-drop-overlay {
+    background: rgba(23, 26, 34, 0.9);
   }
 
   .CodeMirror {

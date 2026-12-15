@@ -59,6 +59,7 @@ let toastTimer = null;
 let mergeDetails = [];
 let mergeSurvivorId = null;
 let mergeBusy = false;
+let mergeDoneRedirectUrl = null;
 let deleteUnclaimedNotes = false;
 let lastCheckedIndex = null;
 let renderedItems = [];
@@ -1421,6 +1422,9 @@ async function openMergeModal() {
       a.id - b.id,
   );
   mergeSurvivorId = mergeDetails[0].id;
+  mergeDoneRedirectUrl = null;
+  mergeCancel.hidden = false;
+  mergeConfirm.textContent = "确认合并";
   renderMergeChoices();
   renderMergeOptions();
   renderMergeWarnings();
@@ -1430,15 +1434,29 @@ async function openMergeModal() {
 
 function closeMergeModal() {
   if (mergeBusy) return;
+  if (mergeDoneRedirectUrl) {
+    const nextUrl = mergeDoneRedirectUrl;
+    mergeDoneRedirectUrl = null;
+    window.location.href = nextUrl;
+    return;
+  }
   mergeModal.hidden = true;
   mergeDetails = [];
   mergeSurvivorId = null;
+  mergeCancel.hidden = false;
+  mergeConfirm.textContent = "确认合并";
   deleteUnclaimedNotes = false;
   mergeOptions.replaceChildren();
   updateSelectionUI();
 }
 
 async function confirmMerge() {
+  if (mergeDoneRedirectUrl) {
+    const nextUrl = mergeDoneRedirectUrl;
+    mergeDoneRedirectUrl = null;
+    window.location.href = nextUrl;
+    return;
+  }
   if (mergeBusy || mergeSurvivorId === null) return;
   const sourceIds = mergeDetails
     .map((card) => card.id)
@@ -1468,17 +1486,22 @@ async function confirmMerge() {
       }),
     });
     const errors = result.note_delete_errors || [];
-    if (errors.length) {
-      window.alert(
-        `合并已完成，但以下 Anki note 删除失败：\n${errors.join(
-          "\n",
-        )}\n请在 Anki 中手动删除。`,
-      );
-    }
-    mergeModal.hidden = true;
     selectedIds.clear();
     persistSelection();
-    window.location.href = `/cards/${result.card.id}`;
+    const nextUrl = `/cards/${result.card.id}`;
+    if (errors.length) {
+      mergeWarnings.replaceChildren();
+      const failure = document.createElement("p");
+      failure.className = "merge-error";
+      failure.textContent = `合并已完成，但以下 Anki note 删除失败，请在 Anki 中手动删除：${errors.join("；")}`;
+      mergeWarnings.appendChild(failure);
+      mergeDoneRedirectUrl = nextUrl;
+      mergeCancel.hidden = true;
+      mergeConfirm.textContent = "查看合并后的卡片";
+      return;
+    }
+    mergeModal.hidden = true;
+    window.location.href = nextUrl;
   } catch (error) {
     mergeWarnings.replaceChildren();
     const failure = document.createElement("p");
@@ -1488,7 +1511,7 @@ async function confirmMerge() {
   } finally {
     mergeBusy = false;
     mergeConfirm.disabled = false;
-    mergeConfirm.textContent = "确认合并";
+    if (!mergeDoneRedirectUrl) mergeConfirm.textContent = "确认合并";
   }
 }
 

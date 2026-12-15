@@ -16,6 +16,34 @@ const sharedRules = {
   ...js.configs.recommended.rules,
   eqeqeq: ["error", "always", { null: "ignore" }],
   "no-redeclare": "error",
+  "no-restricted-globals": [
+    "error",
+    { name: "alert", message: "请使用页面提示或 .modal 代替 alert" },
+    { name: "prompt", message: "请使用 .modal 表单代替 prompt" },
+  ],
+  "no-restricted-properties": [
+    "error",
+    {
+      object: "window",
+      property: "alert",
+      message: "请使用页面提示或 .modal 代替 window.alert",
+    },
+    {
+      object: "window",
+      property: "prompt",
+      message: "请使用 .modal 表单代替 window.prompt",
+    },
+    {
+      object: "globalThis",
+      property: "alert",
+      message: "请使用页面提示或 .modal 代替 alert",
+    },
+    {
+      object: "globalThis",
+      property: "prompt",
+      message: "请使用 .modal 表单代替 prompt",
+    },
+  ],
   "no-shadow": "warn",
   "no-unused-vars": [
     "error",

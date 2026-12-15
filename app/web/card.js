@@ -7,8 +7,10 @@ import {
 } from "./card/chat.js";
 import {
   canSave,
+  closeMediaUrlModal,
   getBack,
   initEditor,
+  isMediaUrlOpen,
   markClean,
   renderPreview,
   save,
@@ -57,6 +59,10 @@ async function init() {
     await loadThreads();
 
     document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && isMediaUrlOpen()) {
+        closeMediaUrlModal();
+        return;
+      }
       if (event.key === "Escape" && isSplitOpen()) {
         closeSplit();
         return;

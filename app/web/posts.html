@@ -342,6 +342,38 @@
       </div>
     </div>
 
+    <div class="modal-backdrop" id="group-modal" hidden>
+      <div
+        class="modal media-url-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="group-modal-title"
+      >
+        <h2 id="group-modal-title">新建组</h2>
+        <p class="modal-hint">会作为顶层模块创建，可用于绑定面经来源。</p>
+        <form id="group-form" class="media-url-form" novalidate>
+          <label class="field">
+            <span>组名称</span>
+            <input
+              type="text"
+              id="group-name-input"
+              placeholder="例如：后端、算法"
+              maxlength="40"
+              autocomplete="off"
+              required
+            />
+          </label>
+          <p class="media-url-error" id="group-modal-error" hidden></p>
+          <div class="modal-actions">
+            <button type="button" class="ghost" id="group-modal-cancel">
+              取消
+            </button>
+            <button type="submit" id="group-modal-confirm">创建</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <div class="toast" id="toast" hidden></div>
 
     <script src="/static/common.js"></script>

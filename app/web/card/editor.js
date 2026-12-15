@@ -15,8 +15,15 @@ const saveButton = document.getElementById("save-button");
 const saveReadyButton = document.getElementById("save-ready-button");
 const dirtyIndicator = document.getElementById("dirty-indicator");
 const editorSplit = document.querySelector(".editor-split");
+const editorSurface = document.getElementById("editor-surface");
 const mediaUploadButton = document.getElementById("media-upload-button");
 const mediaUrlButton = document.getElementById("media-url-button");
+const mediaUrlModal = document.getElementById("media-url-modal");
+const mediaUrlForm = document.getElementById("media-url-form");
+const mediaUrlInput = document.getElementById("media-url-input");
+const mediaUrlError = document.getElementById("media-url-error");
+const mediaUrlCancel = document.getElementById("media-url-cancel");
+const mediaUrlConfirm = document.getElementById("media-url-confirm");
 
 let editor = null;
 let suppressPreviewUntil = 0;
@@ -64,27 +71,116 @@ function isMediaFile(file) {
   return /^(image|audio)\//.test(file.type);
 }
 
-async function insertMediaFiles(files) {
-  const media = files.filter(isMediaFile);
-  for (const file of media) {
-    try {
-      const name = await uploadMediaFile(file);
-      insertMarkdown(mediaMarkdown(name));
-      showToast(`已插入 ${name}`);
-    } catch (error) {
-      showToast(error.message || "上传失败", true);
-    }
+async function withButtonBusy(button, busyText, task) {
+  if (!button) return task();
+  const label = button.querySelector(".pane-tool-label") || button;
+  const original = label.textContent;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  label.textContent = busyText;
+  try {
+    return await task();
+  } finally {
+    label.textContent = original;
+    button.removeAttribute("aria-busy");
+    button.disabled = false;
   }
 }
 
-async function insertMediaUrl(url) {
-  try {
-    const name = await importMediaUrl(url);
-    insertMarkdown(mediaMarkdown(name));
-    showToast(`已下载并插入 ${name}`);
-  } catch (error) {
-    showToast(error.message || "下载失败", true);
+async function insertMediaFiles(files) {
+  const media = files.filter(isMediaFile);
+  if (!media.length) return;
+  await withButtonBusy(mediaUploadButton, "上传中…", async () => {
+    for (const file of media) {
+      try {
+        const name = await uploadMediaFile(file);
+        insertMarkdown(mediaMarkdown(name));
+        showToast(`已插入 ${name}`);
+      } catch (error) {
+        showToast(error.message || "上传失败", true);
+      }
+    }
+  });
+}
+
+async function insertMediaUrl(url, { rethrow = false } = {}) {
+  return withButtonBusy(mediaUrlButton, "下载中…", async () => {
+    try {
+      const name = await importMediaUrl(url);
+      insertMarkdown(mediaMarkdown(name));
+      showToast(`已下载并插入 ${name}`);
+      return name;
+    } catch (error) {
+      if (rethrow) throw error;
+      showToast(error.message || "下载失败", true);
+      return null;
+    }
+  });
+}
+
+export function isMediaUrlOpen() {
+  return Boolean(mediaUrlModal && !mediaUrlModal.hidden);
+}
+
+export function closeMediaUrlModal() {
+  if (!mediaUrlModal || mediaUrlConfirm?.disabled) return;
+  mediaUrlModal.hidden = true;
+  if (mediaUrlError) mediaUrlError.hidden = true;
+}
+
+function showMediaUrlError(message) {
+  if (!mediaUrlError) return;
+  mediaUrlError.textContent = message;
+  mediaUrlError.hidden = false;
+}
+
+function openMediaUrlModal() {
+  if (!mediaUrlModal) return;
+  if (mediaUrlError) mediaUrlError.hidden = true;
+  if (mediaUrlInput) mediaUrlInput.value = "";
+  mediaUrlModal.hidden = false;
+  if (mediaUrlInput) mediaUrlInput.focus();
+}
+
+function bindMediaUrlModal() {
+  if (!mediaUrlModal || !mediaUrlForm || !mediaUrlInput) return;
+  if (mediaUrlCancel) {
+    mediaUrlCancel.addEventListener("click", closeMediaUrlModal);
   }
+  mediaUrlModal.addEventListener("click", (event) => {
+    if (event.target === mediaUrlModal && !mediaUrlConfirm?.disabled) {
+      closeMediaUrlModal();
+    }
+  });
+  mediaUrlForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const url = mediaUrlInput.value.trim();
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      showMediaUrlError("请输入有效的 http/https 图片链接");
+      mediaUrlInput.focus();
+      return;
+    }
+    if (mediaUrlError) mediaUrlError.hidden = true;
+    const originalConfirm = mediaUrlConfirm ? mediaUrlConfirm.textContent : "";
+    if (mediaUrlConfirm) {
+      mediaUrlConfirm.disabled = true;
+      mediaUrlConfirm.textContent = "下载中…";
+    }
+    if (mediaUrlCancel) mediaUrlCancel.disabled = true;
+    try {
+      await insertMediaUrl(url, { rethrow: true });
+      closeMediaUrlModal();
+    } catch (error) {
+      showMediaUrlError(error.message || "下载失败");
+      mediaUrlInput.focus();
+    } finally {
+      if (mediaUrlConfirm) {
+        mediaUrlConfirm.disabled = false;
+        mediaUrlConfirm.textContent = originalConfirm;
+      }
+      if (mediaUrlCancel) mediaUrlCancel.disabled = false;
+    }
+  });
 }
 
 function bindMediaInput() {
@@ -101,14 +197,20 @@ function bindMediaInput() {
     });
   }
   if (mediaUrlButton) {
-    mediaUrlButton.addEventListener("click", () => {
-      const url = window.prompt("图片链接（http/https），会下载为本系统媒体");
-      if (url && url.trim()) insertMediaUrl(url.trim());
-    });
+    mediaUrlButton.addEventListener("click", openMediaUrlModal);
   }
+  bindMediaUrlModal();
 
-  const surface = editor ? editor.getWrapperElement() : backTextarea;
-  surface.addEventListener("paste", (event) => {
+  const surface =
+    editorSurface || (editor ? editor.getWrapperElement() : backTextarea);
+  const inputTarget = editor ? editor.getWrapperElement() : backTextarea;
+  let dragDepth = 0;
+
+  const setDragOver = (active) => {
+    if (editorSurface) editorSurface.classList.toggle("is-drag-over", active);
+  };
+
+  inputTarget.addEventListener("paste", (event) => {
     const clipboard = event.clipboardData;
     const files = [...((clipboard && clipboard.files) || [])];
     if (files.some(isMediaFile)) {
@@ -122,12 +224,27 @@ function bindMediaInput() {
       insertMediaUrl(text);
     }
   });
+
+  surface.addEventListener("dragenter", (event) => {
+    if (!event.dataTransfer || !event.dataTransfer.types.includes("Files"))
+      return;
+    event.preventDefault();
+    dragDepth += 1;
+    setDragOver(true);
+  });
   surface.addEventListener("dragover", (event) => {
     if (event.dataTransfer && event.dataTransfer.types.includes("Files")) {
       event.preventDefault();
+      setDragOver(true);
     }
   });
+  surface.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDragOver(false);
+  });
   surface.addEventListener("drop", (event) => {
+    dragDepth = 0;
+    setDragOver(false);
     const files = [...((event.dataTransfer && event.dataTransfer.files) || [])];
     if (!files.some(isMediaFile)) return;
     event.preventDefault();

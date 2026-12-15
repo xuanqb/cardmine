@@ -284,20 +284,57 @@ async function submitFeed(event) {
   }
 }
 
-async function createGroup() {
-  const name = window.prompt("新组名称（会作为顶层模块）");
-  if (!name || !name.trim()) return;
+const groupModal = document.getElementById("group-modal");
+const groupForm = document.getElementById("group-form");
+const groupNameInput = document.getElementById("group-name-input");
+const groupModalError = document.getElementById("group-modal-error");
+const groupModalCancel = document.getElementById("group-modal-cancel");
+const groupModalConfirm = document.getElementById("group-modal-confirm");
+
+function closeGroupModal() {
+  if (!groupModal || groupModalConfirm.disabled) return;
+  groupModal.hidden = true;
+  groupModalError.hidden = true;
+}
+
+function openGroupModal() {
+  groupModalError.hidden = true;
+  groupNameInput.value = "";
+  groupModal.hidden = false;
+  groupNameInput.focus();
+}
+
+async function submitGroupForm(event) {
+  event.preventDefault();
+  const name = groupNameInput.value.trim();
+  if (!name) {
+    groupModalError.textContent = "请输入组名称";
+    groupModalError.hidden = false;
+    groupNameInput.focus();
+    return;
+  }
+  groupModalError.hidden = true;
+  groupModalConfirm.disabled = true;
+  groupModalCancel.disabled = true;
+  groupModalConfirm.textContent = "创建中…";
   try {
     await fetchJSON("/api/modules", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: name.trim() }),
+      body: JSON.stringify({ name }),
     });
+    groupModal.hidden = true;
     showToast("已新建组");
     await loadGroups();
     await loadFeeds();
   } catch (error) {
-    showToast(error.message || "新建组失败", true);
+    groupModalError.textContent = error.message || "新建组失败";
+    groupModalError.hidden = false;
+    groupNameInput.focus();
+  } finally {
+    groupModalConfirm.disabled = false;
+    groupModalCancel.disabled = false;
+    groupModalConfirm.textContent = "创建";
   }
 }
 
@@ -462,7 +499,17 @@ document.getElementById("feed-manage").addEventListener("click", async () => {
 document.getElementById("feed-close").addEventListener("click", () => {
   feedPanel.hidden = true;
 });
-document.getElementById("group-create").addEventListener("click", createGroup);
+document
+  .getElementById("group-create")
+  .addEventListener("click", openGroupModal);
+groupForm.addEventListener("submit", submitGroupForm);
+groupModalCancel.addEventListener("click", closeGroupModal);
+groupModal.addEventListener("click", (event) => {
+  if (event.target === groupModal) closeGroupModal();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !groupModal.hidden) closeGroupModal();
+});
 document.getElementById("feed-form").addEventListener("submit", submitFeed);
 document
   .getElementById("feed-cancel")
