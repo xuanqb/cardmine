@@ -5,7 +5,6 @@ import time
 import zipfile
 from contextlib import closing
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Callable
 
 from .. import aliases, config, groups

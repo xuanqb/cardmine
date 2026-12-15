@@ -7,7 +7,6 @@ import hashlib
 import html
 import json
 import mimetypes
-import os
 import re
 import threading
 from contextlib import closing

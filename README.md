@@ -357,6 +357,8 @@ RSS 通常只返回最新 6 条。抓取间隔过长可能漏抓；仪表盘出�
 ```bash
 python3.12 -m venv .venv
 .venv/bin/pip install -r app/requirements.txt
+# 跑 scripts/check.sh（含 ruff 静态检查）还需要：
+.venv/bin/pip install ruff
 
 cd app
 CARDMINE_DATA_DIR=../data CARDMINE_SCHEDULER=0 \

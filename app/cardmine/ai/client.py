@@ -433,7 +433,7 @@ class AIClient:
                     last = AIError(
                         f"AI 服务返回 HTTP {exc.response.status_code}: {body}"
                     )
-                except httpx.TimeoutException as exc:
+                except httpx.TimeoutException:
                     last = AIError("AI 服务响应超时")
                 except httpx.HTTPError as exc:
                     last = AIError(f"无法连接 AI 服务: {exc}")
