@@ -16,20 +16,25 @@ const saveReadyButton = document.getElementById("save-ready-button");
 const dirtyIndicator = document.getElementById("dirty-indicator");
 const editorSplit = document.querySelector(".editor-split");
 const editorSurface = document.getElementById("editor-surface");
-const mediaUploadButton = document.getElementById("media-upload-button");
-const mediaUrlButton = document.getElementById("media-url-button");
-const mediaUrlModal = document.getElementById("media-url-modal");
+const mediaInsertButton = document.getElementById("media-insert-button");
+const mediaModal = document.getElementById("media-modal");
+const mediaDropZone = document.getElementById("media-drop-zone");
+const mediaFileInput = document.getElementById("media-file-input");
+const mediaDropLabel = document.getElementById("media-drop-label");
 const mediaUrlForm = document.getElementById("media-url-form");
 const mediaUrlInput = document.getElementById("media-url-input");
-const mediaUrlError = document.getElementById("media-url-error");
-const mediaUrlCancel = document.getElementById("media-url-cancel");
-const mediaUrlConfirm = document.getElementById("media-url-confirm");
+const mediaModalError = document.getElementById("media-modal-error");
+const mediaModalCancel = document.getElementById("media-modal-cancel");
+const mediaModalConfirm = document.getElementById("media-modal-confirm");
 
 let editor = null;
 let suppressPreviewUntil = 0;
 let suppressEditorUntil = 0;
 let cleanSnapshot = null;
 let baseTitle = "";
+let mediaModalBusy = false;
+
+const DEFAULT_DROP_LABEL = "按 ⌘+V 粘贴截图，或点击 / 拖入本地文件";
 
 const schedulePreview = window.cm.debounce(renderPreview, 180);
 
@@ -68,7 +73,43 @@ function insertMarkdown(text) {
 }
 
 function isMediaFile(file) {
-  return /^(image|audio)\//.test(file.type);
+  return Boolean(file && /^(image|audio)\//.test(file.type));
+}
+
+function clipboardMediaFiles(clipboard) {
+  if (!clipboard) return [];
+  const files = [...(clipboard.files || [])].filter(isMediaFile);
+  if (files.length) return files;
+  const fromItems = [];
+  for (const item of clipboard.items || []) {
+    if (item.kind !== "file") continue;
+    const file = item.getAsFile();
+    if (isMediaFile(file)) fromItems.push(file);
+  }
+  return fromItems;
+}
+
+function extractMediaUrl(raw) {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return "";
+  const mdMatch = trimmed.match(
+    /^!?\[[^\]]*\]\(\s*<?([^\s)>]+)>?(?:\s+["'][^"']*["'])?\s*\)$/,
+  );
+  if (mdMatch) return mdMatch[1];
+  const htmlMatch = trimmed.match(
+    /<(?:img|audio|source)\b[^>]*\bsrc=["']([^"']+)["']/i,
+  );
+  if (htmlMatch) return htmlMatch[1].trim();
+  return trimmed;
+}
+
+function isValidHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 async function withButtonBusy(button, busyText, task) {
@@ -87,24 +128,42 @@ async function withButtonBusy(button, busyText, task) {
   }
 }
 
-async function insertMediaFiles(files) {
+function setMediaModalBusy(busy, dropText = DEFAULT_DROP_LABEL) {
+  mediaModalBusy = busy;
+  if (mediaFileInput) mediaFileInput.disabled = busy;
+  if (mediaDropZone) mediaDropZone.classList.toggle("is-busy", busy);
+  if (mediaDropLabel)
+    mediaDropLabel.textContent = busy ? dropText : DEFAULT_DROP_LABEL;
+  if (mediaUrlInput) mediaUrlInput.disabled = busy;
+  if (mediaModalCancel) mediaModalCancel.disabled = busy;
+  if (mediaModalConfirm) {
+    mediaModalConfirm.disabled = busy;
+    mediaModalConfirm.textContent = busy ? "处理中…" : "解析并插入";
+  }
+}
+
+async function insertMediaFiles(files, { rethrow = false } = {}) {
   const media = files.filter(isMediaFile);
-  if (!media.length) return;
-  await withButtonBusy(mediaUploadButton, "上传中…", async () => {
+  if (!media.length) return [];
+  return withButtonBusy(mediaInsertButton, "上传中…", async () => {
+    const inserted = [];
     for (const file of media) {
       try {
         const name = await uploadMediaFile(file);
         insertMarkdown(mediaMarkdown(name));
+        inserted.push(name);
         showToast(`已插入 ${name}`);
       } catch (error) {
+        if (rethrow) throw error;
         showToast(error.message || "上传失败", true);
       }
     }
+    return inserted;
   });
 }
 
 async function insertMediaUrl(url, { rethrow = false } = {}) {
-  return withButtonBusy(mediaUrlButton, "下载中…", async () => {
+  return withButtonBusy(mediaInsertButton, "下载中…", async () => {
     try {
       const name = await importMediaUrl(url);
       insertMarkdown(mediaMarkdown(name));
@@ -118,88 +177,158 @@ async function insertMediaUrl(url, { rethrow = false } = {}) {
   });
 }
 
-export function isMediaUrlOpen() {
-  return Boolean(mediaUrlModal && !mediaUrlModal.hidden);
+export function isMediaModalOpen() {
+  return Boolean(mediaModal && !mediaModal.hidden);
 }
 
-export function closeMediaUrlModal() {
-  if (!mediaUrlModal || mediaUrlConfirm?.disabled) return;
-  mediaUrlModal.hidden = true;
-  if (mediaUrlError) mediaUrlError.hidden = true;
+export function closeMediaModal() {
+  if (!mediaModal || mediaModalBusy) return;
+  mediaModal.hidden = true;
+  if (mediaModalError) mediaModalError.hidden = true;
+  if (mediaFileInput) mediaFileInput.value = "";
+  if (mediaDropZone) mediaDropZone.classList.remove("drag-over");
 }
 
-function showMediaUrlError(message) {
-  if (!mediaUrlError) return;
-  mediaUrlError.textContent = message;
-  mediaUrlError.hidden = false;
+function showMediaModalError(message) {
+  if (!mediaModalError) return;
+  mediaModalError.textContent = message;
+  mediaModalError.hidden = false;
 }
 
-function openMediaUrlModal() {
-  if (!mediaUrlModal) return;
-  if (mediaUrlError) mediaUrlError.hidden = true;
+function openMediaModal() {
+  if (!mediaModal) return;
+  if (mediaModalError) mediaModalError.hidden = true;
   if (mediaUrlInput) mediaUrlInput.value = "";
-  mediaUrlModal.hidden = false;
+  if (mediaFileInput) mediaFileInput.value = "";
+  setMediaModalBusy(false);
+  mediaModal.hidden = false;
   if (mediaUrlInput) mediaUrlInput.focus();
 }
 
-function bindMediaUrlModal() {
-  if (!mediaUrlModal || !mediaUrlForm || !mediaUrlInput) return;
-  if (mediaUrlCancel) {
-    mediaUrlCancel.addEventListener("click", closeMediaUrlModal);
+async function handleModalFiles(rawFiles) {
+  if (mediaModalBusy) return;
+  const media = [...rawFiles].filter(isMediaFile);
+  if (!media.length) {
+    showMediaModalError(
+      "未识别到图片或音频文件（支持 png/jpg/gif/webp/mp3/wav/ogg/m4a）",
+    );
+    return;
   }
-  mediaUrlModal.addEventListener("click", (event) => {
-    if (event.target === mediaUrlModal && !mediaUrlConfirm?.disabled) {
-      closeMediaUrlModal();
+  if (mediaModalError) mediaModalError.hidden = true;
+  setMediaModalBusy(true, "正在上传并插入…");
+  try {
+    await insertMediaFiles(media, { rethrow: true });
+    setMediaModalBusy(false);
+    closeMediaModal();
+  } catch (error) {
+    setMediaModalBusy(false);
+    showMediaModalError(error.message || "上传失败");
+  } finally {
+    if (mediaFileInput) mediaFileInput.value = "";
+  }
+}
+
+function bindMediaModal() {
+  if (!mediaModal || !mediaUrlForm || !mediaUrlInput) return;
+  if (mediaModalCancel) {
+    mediaModalCancel.addEventListener("click", closeMediaModal);
+  }
+  mediaModal.addEventListener("click", (event) => {
+    if (event.target === mediaModal) closeMediaModal();
+  });
+
+  if (mediaFileInput) {
+    mediaFileInput.addEventListener("change", () => {
+      if (mediaFileInput.files?.length) {
+        handleModalFiles(mediaFileInput.files);
+      }
+    });
+  }
+
+  if (mediaDropZone) {
+    let modalDragDepth = 0;
+    mediaDropZone.addEventListener("dragenter", (event) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      modalDragDepth += 1;
+      mediaDropZone.classList.add("drag-over");
+    });
+    mediaDropZone.addEventListener("dragover", (event) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      mediaDropZone.classList.add("drag-over");
+    });
+    mediaDropZone.addEventListener("dragleave", () => {
+      modalDragDepth = Math.max(0, modalDragDepth - 1);
+      if (modalDragDepth === 0) mediaDropZone.classList.remove("drag-over");
+    });
+    mediaDropZone.addEventListener("drop", (event) => {
+      modalDragDepth = 0;
+      mediaDropZone.classList.remove("drag-over");
+      const files = [...(event.dataTransfer?.files || [])];
+      if (!files.length) return;
+      event.preventDefault();
+      handleModalFiles(files);
+    });
+  }
+
+  mediaModal.addEventListener("dragover", (event) => {
+    if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+  });
+  mediaModal.addEventListener("drop", (event) => {
+    if (mediaDropZone?.contains(event.target)) return;
+    if (event.dataTransfer?.files?.length) event.preventDefault();
+  });
+
+  mediaModal.addEventListener("paste", (event) => {
+    if (mediaModalBusy) return;
+    const files = clipboardMediaFiles(event.clipboardData);
+    if (files.length) {
+      event.preventDefault();
+      handleModalFiles(files);
+      return;
+    }
+    if (event.target !== mediaUrlInput) {
+      const text = (event.clipboardData?.getData("text") || "").trim();
+      if (text) {
+        event.preventDefault();
+        mediaUrlInput.value = extractMediaUrl(text) || text;
+        mediaUrlInput.focus();
+      }
     }
   });
+
   mediaUrlForm.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const url = mediaUrlInput.value.trim();
-    if (!/^https?:\/\/\S+$/i.test(url)) {
-      showMediaUrlError("请输入有效的 http/https 图片链接");
+    if (mediaModalBusy) return;
+    const url = extractMediaUrl(mediaUrlInput.value);
+    if (!isValidHttpUrl(url)) {
+      showMediaModalError(
+        "请输入有效的 http/https 媒体链接，或粘贴 ![...](https://...)",
+      );
       mediaUrlInput.focus();
       return;
     }
-    if (mediaUrlError) mediaUrlError.hidden = true;
-    const originalConfirm = mediaUrlConfirm ? mediaUrlConfirm.textContent : "";
-    if (mediaUrlConfirm) {
-      mediaUrlConfirm.disabled = true;
-      mediaUrlConfirm.textContent = "下载中…";
-    }
-    if (mediaUrlCancel) mediaUrlCancel.disabled = true;
+    mediaUrlInput.value = url;
+    if (mediaModalError) mediaModalError.hidden = true;
+    setMediaModalBusy(true, "正在解析链接…");
     try {
       await insertMediaUrl(url, { rethrow: true });
-      closeMediaUrlModal();
+      setMediaModalBusy(false);
+      closeMediaModal();
     } catch (error) {
-      showMediaUrlError(error.message || "下载失败");
+      setMediaModalBusy(false);
+      showMediaModalError(error.message || "下载失败");
       mediaUrlInput.focus();
-    } finally {
-      if (mediaUrlConfirm) {
-        mediaUrlConfirm.disabled = false;
-        mediaUrlConfirm.textContent = originalConfirm;
-      }
-      if (mediaUrlCancel) mediaUrlCancel.disabled = false;
     }
   });
 }
 
 function bindMediaInput() {
-  if (mediaUploadButton) {
-    mediaUploadButton.addEventListener("click", () => {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.accept = "image/*,audio/*";
-      input.multiple = true;
-      input.addEventListener("change", () => {
-        insertMediaFiles([...(input.files || [])]);
-      });
-      input.click();
-    });
+  if (mediaInsertButton) {
+    mediaInsertButton.addEventListener("click", openMediaModal);
   }
-  if (mediaUrlButton) {
-    mediaUrlButton.addEventListener("click", openMediaUrlModal);
-  }
-  bindMediaUrlModal();
+  bindMediaModal();
 
   const surface =
     editorSurface || (editor ? editor.getWrapperElement() : backTextarea);
@@ -211,17 +340,10 @@ function bindMediaInput() {
   };
 
   inputTarget.addEventListener("paste", (event) => {
-    const clipboard = event.clipboardData;
-    const files = [...((clipboard && clipboard.files) || [])];
-    if (files.some(isMediaFile)) {
+    const files = clipboardMediaFiles(event.clipboardData);
+    if (files.length) {
       event.preventDefault();
       insertMediaFiles(files);
-      return;
-    }
-    const text = ((clipboard && clipboard.getData("text")) || "").trim();
-    if (/^https?:\/\/\S+$/i.test(text)) {
-      event.preventDefault();
-      insertMediaUrl(text);
     }
   });
 

@@ -378,8 +378,8 @@
                     <button
                       type="button"
                       class="pane-tool-btn"
-                      id="media-upload-button"
-                      title="上传本地图片或音频（也可直接粘贴或拖拽到编辑区）"
+                      id="media-insert-button"
+                      title="粘贴截图、选择本地文件或输入链接导入媒体"
                     >
                       <svg
                         width="14"
@@ -403,33 +403,7 @@
                         <circle cx="8.5" cy="8.5" r="1.5" />
                         <polyline points="21 15 16 10 5 21" />
                       </svg>
-                      <span class="pane-tool-label">上传图片</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="pane-tool-btn"
-                      id="media-url-button"
-                      title="从 http/https 图片链接下载并插入（也可直接粘贴链接）"
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.8"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"
-                        />
-                        <path
-                          d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
-                        />
-                      </svg>
-                      <span class="pane-tool-label">图片链接</span>
+                      <span class="pane-tool-label">插入媒体</span>
                     </button>
                   </span>
                 </div>
@@ -506,34 +480,68 @@
       <p class="ai-error" id="ai-error" hidden></p>
     </aside>
 
-    <div class="modal-backdrop" id="media-url-modal" hidden>
+    <div class="modal-backdrop" id="media-modal" hidden>
       <div
-        class="modal media-url-modal"
+        class="modal media-modal"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="media-url-title"
+        aria-labelledby="media-modal-title"
       >
-        <h2 id="media-url-title">插入图片链接</h2>
+        <h2 id="media-modal-title">插入媒体</h2>
         <p class="modal-hint">
-          输入 http/https 图片地址，系统会下载到本地媒体库并插入 Markdown 引用。
+          支持直接按 ⌘/Ctrl + V
+          粘贴截图、拖拽或点击选择本地图片/音频，也可输入链接自动下载。
         </p>
+
+        <div class="file-dropzone media-drop-zone" id="media-drop-zone">
+          <input
+            type="file"
+            id="media-file-input"
+            accept="image/*,audio/*"
+            multiple
+          />
+          <svg
+            class="file-dropzone-icon"
+            width="24"
+            height="24"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.75"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+            <circle cx="8.5" cy="8.5" r="1.5" />
+            <polyline points="21 15 16 10 5 21" />
+          </svg>
+          <span class="file-dropzone-name" id="media-drop-label"
+            >按 ⌘+V 粘贴截图，或点击 / 拖入本地文件</span
+          >
+          <span class="file-dropzone-hint"
+            >支持 png / jpg / gif / webp 图片与 mp3 / wav / ogg / m4a 音频</span
+          >
+        </div>
+
+        <div class="media-modal-divider"><span>或输入链接解析</span></div>
+
         <form id="media-url-form" class="media-url-form" novalidate>
           <label class="field">
-            <span>图片链接</span>
+            <span>媒体链接</span>
             <input
-              type="url"
+              type="text"
               id="media-url-input"
-              placeholder="https://example.com/diagram.png"
+              placeholder="https://example.com/diagram.png 或 ![...](https://...)"
               autocomplete="off"
-              required
             />
           </label>
-          <p class="media-url-error" id="media-url-error" hidden></p>
+          <p class="media-url-error" id="media-modal-error" hidden></p>
           <div class="modal-actions">
-            <button type="button" class="ghost" id="media-url-cancel">
+            <button type="button" class="ghost" id="media-modal-cancel">
               取消
             </button>
-            <button type="submit" id="media-url-confirm">下载并插入</button>
+            <button type="submit" id="media-modal-confirm">解析并插入</button>
           </div>
         </form>
       </div>

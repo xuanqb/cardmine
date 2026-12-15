@@ -3906,8 +3906,39 @@ button.mention-locate {
   gap: 8px;
 }
 
-.media-url-modal {
+.media-url-modal,
+.media-modal {
   width: min(460px, 100%);
+}
+
+.media-modal {
+  width: min(480px, 100%);
+}
+
+.media-drop-zone {
+  padding: 18px 16px;
+}
+
+.media-drop-zone.is-busy {
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.media-modal-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 12px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.media-modal-divider::before,
+.media-modal-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
 }
 
 .media-url-form {
