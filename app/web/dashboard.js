@@ -155,7 +155,15 @@ function renderFeeds(data) {
   const feeds = data.feeds || [];
   feedRows.textContent = "";
   if (!feeds.length) {
-    feedRows.append(row(cell("还没有 RSS 源", "muted"), cell("—"), cell("—"), cell("—"), cell("—")));
+    feedRows.append(
+      row(
+        cell("还没有 RSS 源", "muted"),
+        cell("—"),
+        cell("—"),
+        cell("—"),
+        cell("—"),
+      ),
+    );
   }
   for (const feed of feeds) {
     const latest = feed.latest;
@@ -216,7 +224,15 @@ function renderLogs(data) {
   const logs = data.recent || [];
   logRows.textContent = "";
   if (!logs.length) {
-    logRows.append(row(cell("暂无抓取记录", "muted"), cell("—"), cell("—"), cell("—"), cell("—")));
+    logRows.append(
+      row(
+        cell("暂无抓取记录", "muted"),
+        cell("—"),
+        cell("—"),
+        cell("—"),
+        cell("—"),
+      ),
+    );
     return;
   }
   for (const log of logs) {
@@ -267,18 +283,25 @@ function renderAnki(anki) {
 
 function renderStats(data) {
   document.getElementById("stat-draft").textContent = data.cards.draft;
-  document.getElementById("stat-dup").textContent = data.review.pending_candidates;
+  document.getElementById("stat-dup").textContent =
+    data.review.pending_candidates;
   document.getElementById("stat-sync-failed").textContent = data.sync.failed;
   document.getElementById("stat-ai-failed").textContent = data.ai.failed_posts;
-  document.getElementById("stat-media-missing").textContent = data.media.missing_count;
+  document.getElementById("stat-media-missing").textContent =
+    data.media.missing_count;
 
   document.getElementById("cards-total").textContent = `${data.cards.total} 张`;
   document.getElementById("cards-ready").textContent = `${data.cards.ready} 张`;
-  document.getElementById("cards-archived").textContent = `${data.cards.archived} 张`;
-  document.getElementById("cards-matched").textContent = `${data.cards.matched} 张`;
+  document.getElementById("cards-archived").textContent =
+    `${data.cards.archived} 张`;
+  document.getElementById("cards-matched").textContent =
+    `${data.cards.matched} 张`;
 
-  document.getElementById("anki-pending").textContent = `${data.cards.pending_push} 张`;
-  document.getElementById("anki-last-push").textContent = formatTime(data.sync.last_push_at);
+  document.getElementById("anki-pending").textContent =
+    `${data.cards.pending_push} 张`;
+  document.getElementById("anki-last-push").textContent = formatTime(
+    data.sync.last_push_at,
+  );
 
   if (data.ai.failed_posts) {
     document.getElementById("stat-ai-failed").title = (data.ai.recent || [])
@@ -304,7 +327,9 @@ async function load() {
     renderLogs(data.fetch);
     renderMediaSample(data.media);
   } catch (error) {
-    renderAlerts([{ level: "danger", text: `仪表盘数据加载失败：${error.message}` }]);
+    renderAlerts([
+      { level: "danger", text: `仪表盘数据加载失败：${error.message}` },
+    ]);
     showToast("仪表盘数据加载失败", true);
   }
 }
@@ -320,7 +345,8 @@ async function loadAnki() {
   } catch (error) {
     ankiBox.classList.add("error");
     document.getElementById("stat-anki").textContent = "检测失败";
-    document.getElementById("stat-anki-note").textContent = error.message || "无法连接";
+    document.getElementById("stat-anki-note").textContent =
+      error.message || "无法连接";
     document.getElementById("anki-text").textContent = "检测失败";
     const ankiError = document.getElementById("anki-error");
     ankiError.hidden = false;

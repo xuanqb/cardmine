@@ -92,10 +92,7 @@ function loadCollapsedModules() {
 
 function saveCollapsedModules() {
   try {
-    localStorage.setItem(
-      COLLAPSED_KEY,
-      JSON.stringify([...collapsedModules]),
-    );
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsedModules]));
   } catch {
     // 存储不可用时只影响持久化
   }
@@ -115,8 +112,12 @@ function restoreState() {
 
   const source = hasQuery
     ? {
-        moduleId: params.has("module_id") ? Number(params.get("module_id")) : null,
-        statuses: params.getAll("status").filter((value) => STATUS_VALUES.has(value)),
+        moduleId: params.has("module_id")
+          ? Number(params.get("module_id"))
+          : null,
+        statuses: params
+          .getAll("status")
+          .filter((value) => STATUS_VALUES.has(value)),
         flagged: params.get("flagged") === "1",
         compound: params.get("compound") === "1",
         sort: params.get("sort") || state.sort,
@@ -139,7 +140,8 @@ function restoreState() {
   state.compound = source.compound === true;
   if (SORT_VALUES.has(source.sort)) state.sort = source.sort;
   if (typeof source.q === "string") state.q = source.q;
-  if (Number.isInteger(source.page) && source.page > 0) state.page = source.page;
+  if (Number.isInteger(source.page) && source.page > 0)
+    state.page = source.page;
 }
 
 function persistState() {
@@ -197,7 +199,7 @@ function syncControls() {
       "active",
       value === ""
         ? state.statuses.length === 0
-        : state.statuses.includes(value)
+        : state.statuses.includes(value),
     );
   });
   flagFilter.classList.toggle("active", state.flagged);
@@ -338,7 +340,8 @@ function renderCardRow(item, index) {
       const end = Math.max(lastCheckedIndex, index);
       for (let i = start; i <= end; i += 1) {
         const entry = renderedItems[i];
-        if (entry) setCardSelected(entry.id, checked, entry.wrapper, entry.checkbox);
+        if (entry)
+          setCardSelected(entry.id, checked, entry.wrapper, entry.checkbox);
       }
     } else {
       setCardSelected(item.id, checked, wrapper, checkbox);
@@ -554,7 +557,9 @@ async function selectAllFiltered() {
     persistSelection();
     updateSelectionUI();
     await loadCards();
-    showToast(`已全选当前筛选的 ${state.total} 张，共选中 ${selectedIds.size} 张`);
+    showToast(
+      `已全选当前筛选的 ${state.total} 张，共选中 ${selectedIds.size} 张`,
+    );
   } catch (error) {
     showToast(error.message || "全选失败", true);
   } finally {
@@ -724,7 +729,11 @@ function toggleModuleMenu(node, anchor) {
   if (!isGroup) {
     items.push({ label: "移动 / 合并到…", run: () => openMoveModule(node) });
   }
-  items.push({ label: "删除", danger: true, run: () => openDeleteModule(node) });
+  items.push({
+    label: "删除",
+    danger: true,
+    run: () => openDeleteModule(node),
+  });
 
   const menu = document.createElement("div");
   menu.className = "module-menu";
@@ -791,7 +800,10 @@ function impactLine(impact) {
     `${impact.synced_cards} 张已同步 Anki`,
   ];
   if (impact.is_group) {
-    parts.push(`${impact.feeds} 个 RSS 来源`, `${impact.targets} 个同步目标映射`);
+    parts.push(
+      `${impact.feeds} 个 RSS 来源`,
+      `${impact.targets} 个同步目标映射`,
+    );
   }
   return parts.join(" · ");
 }
@@ -1189,14 +1201,18 @@ async function openDeleteModule(node) {
   if (impact.targets) blockers.push(`${impact.targets} 个同步目标映射`);
 
   showModuleModal({
-    title: node.parent_id === null ? `删除组「${node.name}」` : `删除子模块「${node.name}」`,
+    title:
+      node.parent_id === null
+        ? `删除组「${node.name}」`
+        : `删除子模块「${node.name}」`,
     hint: blockers.length
       ? `无法删除：仍有 ${blockers.join("、")}。请先迁移或清理后再删除。`
       : "只允许删除空节点。删除后不可恢复，历史合并别名会解除该模块关联但保留组归属。",
     confirmLabel: "确认删除",
     confirmDisabled: blockers.length > 0,
     confirmDanger: blockers.length === 0,
-    render: (body) => body.appendChild(impactSummary(impact, blockers.length > 0)),
+    render: (body) =>
+      body.appendChild(impactSummary(impact, blockers.length > 0)),
     submit: async () => {
       if (blockers.length) return false;
       await window.cm.fetchJSON(`/api/modules/${node.id}`, {

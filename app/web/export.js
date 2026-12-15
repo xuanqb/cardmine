@@ -141,7 +141,8 @@ async function loadSyncLogs() {
   const tbody = document.getElementById("sync-log-rows");
   try {
     const data = await fetchJSON("/api/anki/logs?status=failed&limit=10");
-    document.getElementById("sync-log-note").textContent = `共 ${data.total} 条失败`;
+    document.getElementById("sync-log-note").textContent =
+      `共 ${data.total} 条失败`;
     tbody.textContent = "";
     if (!data.items.length) {
       const tr = document.createElement("tr");
@@ -157,7 +158,9 @@ async function loadSyncLogs() {
       const tr = document.createElement("tr");
       const front = document.createElement("td");
       front.textContent =
-        item.front_md.length > 60 ? `${item.front_md.slice(0, 60)}…` : item.front_md;
+        item.front_md.length > 60
+          ? `${item.front_md.slice(0, 60)}…`
+          : item.front_md;
       const deck = document.createElement("td");
       deck.textContent = item.pushed_deck || "—";
       const time = document.createElement("td");
@@ -176,9 +179,13 @@ async function loadSyncLogs() {
 async function loadSyncBrief() {
   try {
     const data = await fetchJSON("/api/stats/sync");
-    document.getElementById("anki-pending").textContent = `${data.cards.pending_push} 张`;
-    document.getElementById("anki-failed").textContent = `${data.sync.failed} 张`;
-    document.getElementById("anki-last-push").textContent = formatTime(data.sync.last_push_at);
+    document.getElementById("anki-pending").textContent =
+      `${data.cards.pending_push} 张`;
+    document.getElementById("anki-failed").textContent =
+      `${data.sync.failed} 张`;
+    document.getElementById("anki-last-push").textContent = formatTime(
+      data.sync.last_push_at,
+    );
   } catch (error) {
     showToast("同步计数读取失败", true);
   }
@@ -218,7 +225,9 @@ function refreshSyncOverview() {
   loadSyncLogs();
 }
 
-document.getElementById("anki-refresh").addEventListener("click", refreshSyncOverview);
+document
+  .getElementById("anki-refresh")
+  .addEventListener("click", refreshSyncOverview);
 
 loadModules();
 refreshSyncOverview();

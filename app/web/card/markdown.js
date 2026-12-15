@@ -36,10 +36,7 @@ function ensureMarkdown() {
     const html = fence(tokens, idx, options, env, self);
     const token = tokens[idx];
     if (!token.map || !token.map.length) return html;
-    return html.replace(
-      /^(\s*<pre)/,
-      `$1 data-source-line="${token.map[0]}"`,
-    );
+    return html.replace(/^(\s*<pre)/, `$1 data-source-line="${token.map[0]}"`);
   };
   return markdown;
 }

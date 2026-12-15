@@ -155,7 +155,9 @@ function renderFeedList(feeds) {
       feed.group_name ? `组：${feed.group_name}` : "未分组",
       `${feed.posts} 篇`,
       `${feed.mentions} 个问题`,
-      feed.last_fetched_at ? `最近抓取 ${formatTime(feed.last_fetched_at)}` : "尚未抓取",
+      feed.last_fetched_at
+        ? `最近抓取 ${formatTime(feed.last_fetched_at)}`
+        : "尚未抓取",
     ].join(" · ");
     info.append(title, url, stats);
 
@@ -462,7 +464,9 @@ document.getElementById("feed-close").addEventListener("click", () => {
 });
 document.getElementById("group-create").addEventListener("click", createGroup);
 document.getElementById("feed-form").addEventListener("submit", submitFeed);
-document.getElementById("feed-cancel").addEventListener("click", resetFeedEditor);
+document
+  .getElementById("feed-cancel")
+  .addEventListener("click", resetFeedEditor);
 document.getElementById("feed-list").addEventListener("change", changeFeed);
 document.getElementById("feed-list").addEventListener("click", (event) => {
   const edit = event.target.closest(".feed-edit");

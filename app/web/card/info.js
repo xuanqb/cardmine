@@ -143,7 +143,8 @@ export function renderInfo() {
   originBadge.className = `badge ${origin.className}`;
   originBadge.textContent = origin.label;
 
-  document.getElementById("fact-mentions").textContent = `${card.mention_count} 次`;
+  document.getElementById("fact-mentions").textContent =
+    `${card.mention_count} 次`;
   document.getElementById("fact-last").textContent = window.cm.formatTime(
     card.last_mention_at,
   );

@@ -101,7 +101,10 @@ window.cm = (() => {
         tone: "ok",
         title: `已连接${ratio}`,
         detail: `已连接${ratio} · ${ver}`,
-        note: total > 1 ? `${ver} · 共 ${total} 个目标` : `${ver} · ${anki.model || ""}`,
+        note:
+          total > 1
+            ? `${ver} · 共 ${total} 个目标`
+            : `${ver} · ${anki.model || ""}`,
       };
     }
     if (state === "partial") {

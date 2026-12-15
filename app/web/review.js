@@ -90,7 +90,8 @@ function cardPane(item, side, chosen) {
 
   const module = document.createElement("p");
   module.className = "compare-module";
-  module.textContent = (isLeft ? item.left_module : item.right_module) || "未分类";
+  module.textContent =
+    (isLeft ? item.left_module : item.right_module) || "未分类";
 
   const front = document.createElement("a");
   front.className = "compare-front";
@@ -321,7 +322,9 @@ function renderCandidate(item) {
   }
 
   if (item.status !== "pending") {
-    head.append(badge(item.status === "kept" ? "保持独立" : "已忽略", "archived"));
+    head.append(
+      badge(item.status === "kept" ? "保持独立" : "已忽略", "archived"),
+    );
   }
 
   const compare = document.createElement("div");
@@ -417,15 +420,18 @@ async function resolveOne(candidateId, action) {
   busy = true;
   updateBatchButtons();
   try {
-    const result = await fetchJSON(`/api/dup-candidates/${candidateId}/resolve`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action,
-        keep_side: getKeepSide(candidateId),
-        back_mode: getBackMode(candidateId),
-      }),
-    });
+    const result = await fetchJSON(
+      `/api/dup-candidates/${candidateId}/resolve`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          keep_side: getKeepSide(candidateId),
+          back_mode: getBackMode(candidateId),
+        }),
+      },
+    );
     selected.delete(candidateId);
     keepSide.delete(candidateId);
     backMode.delete(candidateId);
@@ -466,7 +472,8 @@ async function resolveBatch(action) {
     const noteErrors = result.note_delete_errors || [];
     const parts = [`已处理 ${result.resolved.length} 条`];
     if (deletedCount) parts.push(`清理 ${deletedCount} 条 Anki 重复笔记`);
-    if (errors.length) parts.push(`失败 ${errors.length} 条：${errors[0].error}`);
+    if (errors.length)
+      parts.push(`失败 ${errors.length} 条：${errors[0].error}`);
     if (noteErrors.length) parts.push(`Anki 删除失败：${noteErrors[0]}`);
     showToast(parts.join("，"), errors.length > 0 || noteErrors.length > 0);
     actionState.page = 1;
@@ -498,8 +505,7 @@ function renderScanSummary(report) {
     (report.candidates || 0) + (report.alias_candidates || 0);
   const totalAbove =
     (report.above_threshold || 0) + (report.alias_above_threshold || 0);
-  const totalReviewed =
-    (report.reviewed || 0) + (report.alias_reviewed || 0);
+  const totalReviewed = (report.reviewed || 0) + (report.alias_reviewed || 0);
   const parts =
     report.mode === "vector"
       ? [
@@ -639,7 +645,10 @@ function renderActions(items) {
 }
 
 function renderActionPager() {
-  const pages = Math.max(1, Math.ceil(actionState.total / actionState.pageSize));
+  const pages = Math.max(
+    1,
+    Math.ceil(actionState.total / actionState.pageSize),
+  );
   actionPageInfo.textContent = `第 ${actionState.page} / ${pages} 页 · 共 ${actionState.total} 条`;
   actionPrev.disabled = actionState.page <= 1;
   actionNext.disabled = actionState.page >= pages;

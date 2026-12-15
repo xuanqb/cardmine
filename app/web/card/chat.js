@@ -535,9 +535,7 @@ export function initAIChat({ getBack, setBack }) {
   });
   aiMessages.addEventListener("scroll", () => {
     aiMessagesPinned =
-      aiMessages.scrollHeight -
-        aiMessages.scrollTop -
-        aiMessages.clientHeight <
+      aiMessages.scrollHeight - aiMessages.scrollTop - aiMessages.clientHeight <
       40;
   });
 }

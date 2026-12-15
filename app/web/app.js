@@ -261,7 +261,9 @@ function renderTargets(items) {
   targetState.items = items || [];
   targetList.replaceChildren();
   if (!targetState.items.length) {
-    targetList.append(emptyHint("还没有同步目标。先新建一个目标，再把组映射过去。"));
+    targetList.append(
+      emptyHint("还没有同步目标。先新建一个目标，再把组映射过去。"),
+    );
     return;
   }
   for (const item of targetState.items) {
@@ -355,7 +357,9 @@ function renderTargets(items) {
       }),
     );
     addMenuButton(
-      smallButton("接管匹配", () => startJob("takeover", renderReport, item.id)),
+      smallButton("接管匹配", () =>
+        startJob("takeover", renderReport, item.id),
+      ),
     );
     addMenuButton(
       smallButton("体检", () => startJob("audit", renderAudit, item.id)),
@@ -370,14 +374,11 @@ function renderTargets(items) {
           return;
         }
         try {
-          const result = await fetchJSON(
-            `/api/anki/targets/${item.id}/style`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: "{}",
-            },
-          );
+          const result = await fetchJSON(`/api/anki/targets/${item.id}/style`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+          });
           const media = result.media_copied
             ? `，复制 ${result.media_copied} 个媒体`
             : "";
@@ -624,7 +625,8 @@ function renderProgress(job, action = job?.action) {
   const box = isAudit ? auditProgress : ankiProgress;
   const prefix = isAudit ? "audit" : "anki";
   box.hidden = false;
-  document.getElementById(`${prefix}-phase`).textContent = job.phase || "运行中";
+  document.getElementById(`${prefix}-phase`).textContent =
+    job.phase || "运行中";
   const total = job.total || 0;
   const done = job.processed || 0;
   document.getElementById(`${prefix}-count`).textContent = total
@@ -1146,18 +1148,8 @@ function renderConflictItem(item, resolved) {
   const diff = document.createElement("div");
   diff.className = "conflict-diff";
   diff.append(
-    conflictSide(
-      "系统",
-      item.system_front,
-      item.system_back,
-      item.system_deck,
-    ),
-    conflictSide(
-      "目标",
-      item.target_front,
-      item.target_back,
-      item.target_deck,
-    ),
+    conflictSide("系统", item.system_front, item.system_back, item.system_deck),
+    conflictSide("目标", item.target_front, item.target_back, item.target_deck),
   );
   row.append(diff);
 

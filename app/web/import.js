@@ -62,7 +62,7 @@ function renderReport(report) {
   renderList("missing", "缺失媒体", report.media_missing);
 
   const skipped = Object.entries(report.skipped_models || {}).map(
-    ([name, count]) => `${name}（${count} 张）`
+    ([name, count]) => `${name}（${count} 张）`,
   );
   renderList("skipped-models", "跳过的模型", skipped);
 
@@ -191,7 +191,11 @@ function renderMarkdownReport(report) {
 
   renderSamples(report.samples);
   renderList("md-missing", "缺失图片", report.media_missing);
-  renderList("md-conflicts", "同名图片冲突（保留旧文件）", report.media_conflicts);
+  renderList(
+    "md-conflicts",
+    "同名图片冲突（保留旧文件）",
+    report.media_conflicts,
+  );
   renderList("md-errors", "错误", report.errors);
 }
 
@@ -218,7 +222,10 @@ mdForm.addEventListener("submit", async (event) => {
   body.append("overwrite", mdOverwrite.checked ? "true" : "false");
 
   try {
-    const response = await fetch("/api/import/markdown", { method: "POST", body });
+    const response = await fetch("/api/import/markdown", {
+      method: "POST",
+      body,
+    });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
     renderMarkdownReport(data);
@@ -331,7 +338,11 @@ function renderTextItems(items) {
 
     row.append(tag, question);
 
-    if (item.action === "attached" && item.kp_front && item.kp_front !== item.question) {
+    if (
+      item.action === "attached" &&
+      item.kp_front &&
+      item.kp_front !== item.question
+    ) {
       const note = document.createElement("span");
       note.className = "result-note";
       note.textContent = `→ ${item.kp_front}`;

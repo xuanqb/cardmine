@@ -2,12 +2,15 @@
   "name": "cardmine-dev",
   "private": true,
   "scripts": {
+    "format:web": "prettier --write \"app/web/**/*.{js,css,html}\"",
     "lint:web": "eslint \"app/web/*.js\" \"app/web/card/*.js\"",
-    "check:web": "find app/web -name '*.js' ! -path 'app/web/vendor/*' -exec node --check {} + && npm run lint:web"
+    "lint:format": "prettier --check \"app/web/**/*.{js,css,html}\"",
+    "check:web": "find app/web -name '*.js' ! -path 'app/web/vendor/*' -exec node --check {} + && npm run lint:web && npm run lint:format"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
     "eslint": "^9.0.0",
-    "globals": "^16.0.0"
+    "globals": "^16.0.0",
+    "prettier": "^3.10.3"
   }
 }

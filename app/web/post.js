@@ -195,8 +195,12 @@ function linkMentions(mentions, segments) {
     anchor.title = `定位到左侧第 ${seq} 题`;
     segEl.prepend(anchor);
 
-    segEl.addEventListener("mouseenter", () => setHoverMention(mention.id, true));
-    segEl.addEventListener("mouseleave", () => setHoverMention(mention.id, false));
+    segEl.addEventListener("mouseenter", () =>
+      setHoverMention(mention.id, true),
+    );
+    segEl.addEventListener("mouseleave", () =>
+      setHoverMention(mention.id, false),
+    );
     segEl.addEventListener("click", (event) => {
       if (event.target.closest("a")) return;
       activateMention(mention.id, "left");
@@ -222,10 +226,12 @@ function renderMarkdown(source) {
         const escaped = markdown.utils.escapeHtml(code);
         if (lang && window.hljs && window.hljs.getLanguage(lang)) {
           try {
-            return `<pre class="hljs"><code>${window.hljs.highlight(code, {
-              language: lang,
-              ignoreIllegals: true,
-            }).value}</code></pre>`;
+            return `<pre class="hljs"><code>${
+              window.hljs.highlight(code, {
+                language: lang,
+                ignoreIllegals: true,
+              }).value
+            }</code></pre>`;
           } catch (error) {
             return `<pre class="hljs"><code>${escaped}</code></pre>`;
           }
@@ -248,7 +254,9 @@ function renderMeta(post) {
   document.title = `cardmine · ${post.title.slice(0, 20)}`;
   document.getElementById("post-title").textContent = post.title;
   const questionCount = new Set(
-    (post.mentions || []).map((item) => normText(item.raw_text) || item.raw_text),
+    (post.mentions || []).map(
+      (item) => normText(item.raw_text) || item.raw_text,
+    ),
   ).size;
   const mentionTotal = (post.mentions || []).length;
   const meta = [
@@ -339,8 +347,12 @@ function renderMentions(mentions) {
       card.append(rawLine);
     }
 
-    card.addEventListener("mouseenter", () => setHoverMention(mention.id, true));
-    card.addEventListener("mouseleave", () => setHoverMention(mention.id, false));
+    card.addEventListener("mouseenter", () =>
+      setHoverMention(mention.id, true),
+    );
+    card.addEventListener("mouseleave", () =>
+      setHoverMention(mention.id, false),
+    );
     card.addEventListener("click", (event) => {
       if (event.target.closest("a, button")) return;
       activateMention(mention.id, "right");
