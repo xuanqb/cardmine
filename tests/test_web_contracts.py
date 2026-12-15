@@ -189,6 +189,41 @@ class WebApiContractTest(unittest.TestCase):
         self.assertNotIn("mention_section", cand_items[0])
         self.assertNotIn("section", cand_items[0]["left_sources"][0])
 
+    def test_card_search_splits_terms_and_requires_all_of_them(self):
+        ts = "2026-12-15T00:00:00+00:00"
+        rows = [
+            ("梯度下降的收敛条件", "学习率足够小"),
+            ("梯度爆炸的成因", "初始权重过大"),
+            ("编号 1000", "无"),
+            ("占比 75%", "无"),
+        ]
+        with closing(db.connect()) as conn, conn:
+            gid = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(NULL, '搜索组', '搜索组')"
+            ).lastrowid
+            for front, back in rows:
+                conn.execute(
+                    "INSERT INTO knowledge_point(front_md, front_norm, back_md, module_id, "
+                    "group_id, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (front, front, back, gid, gid, ts, ts),
+                )
+
+        def search(q: str) -> list[str]:
+            resp = self.client.get("/api/cards", params={"q": q})
+            self.assertEqual(resp.status_code, 200)
+            return sorted(item["front_md"] for item in resp.json()["items"])
+
+        # 跨字段：一个词在正面、另一个词在背面也算命中
+        self.assertEqual(search("梯度 学习率"), ["梯度下降的收敛条件"])
+        # 全词命中：三个词没有同时出现在同一张卡上
+        self.assertEqual(search("梯度 学习率 初始权重"), [])
+        # 全角空格与半角空格等价
+        self.assertEqual(search("梯度\u3000学习率"), ["梯度下降的收敛条件"])
+        # 关键词里的 % 按字面匹配，不是 LIKE 通配符
+        self.assertEqual(search("00%"), [])
+        # 只有空白的查询等于不带关键词
+        self.assertEqual(search("   "), sorted(front for front, _ in rows))
+
     def test_static_and_html_cache_headers_prevent_stale_assets(self):
         html_resp = self.client.get("/posts/1")
         self.assertEqual(html_resp.status_code, 200)

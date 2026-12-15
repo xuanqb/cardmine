@@ -12,6 +12,7 @@ from ..anki.service import delete_target_notes
 from ..collect.merge import drop_vectors
 from ..db import connect, utc_now
 from ..importer.textfmt import normalize_front
+from ..search import like_escape, split_terms, term_filter
 
 router = APIRouter(prefix="/api", tags=["cards"])
 
@@ -98,10 +99,6 @@ def _cursor_condition(
     return f"(last_mention_at IS NOT NULL OR {u_cond})", u_params
 
 
-def _like_escape(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 def _module_ids(conn, module_id: int) -> list[int]:
     """返回该模块及其所有子模块的 id。"""
     row = conn.execute("SELECT path FROM module WHERE id = ?", (module_id,)).fetchone()
@@ -110,7 +107,7 @@ def _module_ids(conn, module_id: int) -> list[int]:
     path = row["path"]
     rows = conn.execute(
         "SELECT id FROM module WHERE path = ? OR path LIKE ? ESCAPE '\\'",
-        (path, _like_escape(path) + "/%"),
+        (path, like_escape(path) + "/%"),
     ).fetchall()
     return [item["id"] for item in rows]
 
@@ -145,12 +142,11 @@ def _build_card_filters(
         where.append(f"kp.status IN ({placeholders})")
         params.extend(status)
 
-    if q and q.strip():
-        pattern = f"%{_like_escape(q.strip())}%"
-        where.append(
-            "(kp.front_md LIKE ? ESCAPE '\\' OR kp.back_md LIKE ? ESCAPE '\\')"
-        )
-        params.extend([pattern, pattern])
+    terms = split_terms(q)
+    if terms:
+        clause, term_params = term_filter(terms, ("kp.front_md", "kp.back_md"))
+        where.append(clause)
+        params.extend(term_params)
 
     if flagged:
         where.append(

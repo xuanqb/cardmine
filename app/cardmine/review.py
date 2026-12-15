@@ -13,6 +13,7 @@ from .ai import AIClient, AIError
 from .collect.merge import Merger, _verify_same, drop_vectors
 from .db import connect, utc_now
 from .importer.textfmt import normalize_front
+from .search import split_terms, term_filter
 
 try:
     import numpy as np
@@ -221,12 +222,11 @@ def list_candidates(
     if status and status != "all":
         conditions.append("c.status = ?")
         params.append(status)
-    if q and q.strip():
-        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        conditions.append(
-            "(lk.front_md LIKE ? ESCAPE '\\' OR rk.front_md LIKE ? ESCAPE '\\')"
-        )
-        params.extend([f"%{escaped}%", f"%{escaped}%"])
+    terms = split_terms(q)
+    if terms:
+        clause, term_params = term_filter(terms, ("lk.front_md", "rk.front_md"))
+        conditions.append(clause)
+        params.extend(term_params)
     where = " AND ".join(conditions) if conditions else "1 = 1"
 
     with closing(connect()) as conn:

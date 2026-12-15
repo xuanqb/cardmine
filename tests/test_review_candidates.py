@@ -138,6 +138,20 @@ class SamePostFlagTest(unittest.TestCase):
             ],
         )
 
+    def test_candidate_search_requires_all_terms_across_both_sides(self):
+        with closing(db.connect()) as conn, conn:
+            kps = self._seed(conn, "面经C", ["梯度下降 学习率", "梯度爆炸"])
+            conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, created_at) "
+                "VALUES(?, ?, 0.8, ?)",
+                (kps["梯度下降 学习率"], kps["梯度爆炸"], "2026-12-15T00:00:00+00:00"),
+            )
+
+        self.assertEqual(review.list_candidates("pending", 1, 10, "梯度")["total"], 1)
+        # 两个词分别落在左侧与右侧正面，仍算命中
+        self.assertEqual(review.list_candidates("pending", 1, 10, "学习率 爆炸")["total"], 1)
+        self.assertEqual(review.list_candidates("pending", 1, 10, "学习率 不存在")["total"], 0)
+
     def test_attaches_left_and_right_sources_when_mention_is_null(self):
         with closing(db.connect()) as conn, conn:
             left = self._seed(conn, "左面经", ["左卡"])
