@@ -1,4 +1,9 @@
-import { renderMarkdown } from "./markdown.js";
+import {
+  importMediaUrl,
+  mediaMarkdown,
+  renderMarkdown,
+  uploadMediaFile,
+} from "./markdown.js";
 import { cardId, showToast, state } from "./state.js";
 
 const statusSelect = document.getElementById("status-select");
@@ -10,6 +15,8 @@ const saveButton = document.getElementById("save-button");
 const saveReadyButton = document.getElementById("save-ready-button");
 const dirtyIndicator = document.getElementById("dirty-indicator");
 const editorSplit = document.querySelector(".editor-split");
+const mediaUploadButton = document.getElementById("media-upload-button");
+const mediaUrlButton = document.getElementById("media-url-button");
 
 let editor = null;
 let suppressPreviewUntil = 0;
@@ -34,6 +41,98 @@ export function setBack(value) {
     backTextarea.value = value;
   }
   renderPreview();
+}
+
+function insertMarkdown(text) {
+  if (editor) {
+    editor.replaceSelection(text);
+    editor.focus();
+  } else {
+    const value = backTextarea.value;
+    const start = backTextarea.selectionStart ?? value.length;
+    const end = backTextarea.selectionEnd ?? start;
+    backTextarea.value = value.slice(0, start) + text + value.slice(end);
+    backTextarea.selectionStart = start + text.length;
+    backTextarea.selectionEnd = start + text.length;
+    backTextarea.focus();
+  }
+  schedulePreview();
+  updateDirty();
+}
+
+function isMediaFile(file) {
+  return /^(image|audio)\//.test(file.type);
+}
+
+async function insertMediaFiles(files) {
+  const media = files.filter(isMediaFile);
+  for (const file of media) {
+    try {
+      const name = await uploadMediaFile(file);
+      insertMarkdown(mediaMarkdown(name));
+      showToast(`已插入 ${name}`);
+    } catch (error) {
+      showToast(error.message || "上传失败", true);
+    }
+  }
+}
+
+async function insertMediaUrl(url) {
+  try {
+    const name = await importMediaUrl(url);
+    insertMarkdown(mediaMarkdown(name));
+    showToast(`已下载并插入 ${name}`);
+  } catch (error) {
+    showToast(error.message || "下载失败", true);
+  }
+}
+
+function bindMediaInput() {
+  if (mediaUploadButton) {
+    mediaUploadButton.addEventListener("click", () => {
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = "image/*,audio/*";
+      input.multiple = true;
+      input.addEventListener("change", () => {
+        insertMediaFiles([...(input.files || [])]);
+      });
+      input.click();
+    });
+  }
+  if (mediaUrlButton) {
+    mediaUrlButton.addEventListener("click", () => {
+      const url = window.prompt("图片链接（http/https），会下载为本系统媒体");
+      if (url && url.trim()) insertMediaUrl(url.trim());
+    });
+  }
+
+  const surface = editor ? editor.getWrapperElement() : backTextarea;
+  surface.addEventListener("paste", (event) => {
+    const clipboard = event.clipboardData;
+    const files = [...((clipboard && clipboard.files) || [])];
+    if (files.some(isMediaFile)) {
+      event.preventDefault();
+      insertMediaFiles(files);
+      return;
+    }
+    const text = ((clipboard && clipboard.getData("text")) || "").trim();
+    if (/^https?:\/\/\S+$/i.test(text)) {
+      event.preventDefault();
+      insertMediaUrl(text);
+    }
+  });
+  surface.addEventListener("dragover", (event) => {
+    if (event.dataTransfer && event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+    }
+  });
+  surface.addEventListener("drop", (event) => {
+    const files = [...((event.dataTransfer && event.dataTransfer.files) || [])];
+    if (!files.some(isMediaFile)) return;
+    event.preventDefault();
+    insertMediaFiles(files);
+  });
 }
 
 function isSideBySide() {
@@ -202,6 +301,7 @@ export function initEditor({ onSaved }) {
 
   saveButton.addEventListener("click", () => save(undefined, onSaved));
   saveReadyButton.addEventListener("click", () => save("ready", onSaved));
+  bindMediaInput();
   statusSelect.addEventListener("change", updateDirty);
   moduleSelect.addEventListener("change", updateDirty);
   frontInput.addEventListener("input", () => {

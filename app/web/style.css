@@ -2312,11 +2312,27 @@ body.editor-page .app-main {
 }
 
 .pane-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   margin-bottom: 6px;
   color: var(--text-muted);
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.03em;
+}
+
+.pane-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.pane-actions button.ghost {
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 
 #back-input,

@@ -66,6 +66,60 @@ function pickMedia(name, source, target) {
   input.click();
 }
 
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
+
+function extensionOf(name) {
+  const index = name.lastIndexOf(".");
+  return index === -1 ? "" : name.slice(index).toLowerCase();
+}
+
+async function mediaName(file) {
+  let extension = extensionOf(file.name || "");
+  if (!extension) {
+    const subtype = (file.type.split("/")[1] || "").toLowerCase();
+    extension = subtype ? `.${subtype === "jpeg" ? "jpg" : subtype}` : ".png";
+  }
+  let digest = "";
+  if (window.crypto && window.crypto.subtle && file.arrayBuffer) {
+    const hashed = await window.crypto.subtle.digest(
+      "SHA-256",
+      await file.arrayBuffer(),
+    );
+    digest = [...new Uint8Array(hashed)]
+      .slice(0, 4)
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  if (!digest) digest = Math.random().toString(36).slice(2, 10);
+  return `${digest}${extension}`;
+}
+
+export async function uploadMediaFile(file) {
+  const name = await mediaName(file);
+  const form = new FormData();
+  form.append("file", file);
+  const result = await window.cm.fetchJSON(
+    `/api/media/upload?filename=${encodeURIComponent(name)}`,
+    { method: "POST", body: form },
+  );
+  return result.filename || name;
+}
+
+export async function importMediaUrl(url) {
+  const result = await window.cm.fetchJSON("/api/media/fetch-url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url }),
+  });
+  return result.filename;
+}
+
+export function mediaMarkdown(name) {
+  return IMAGE_EXTENSIONS.has(extensionOf(name))
+    ? `![](${name})`
+    : `[sound:${name}]`;
+}
+
 export function renderMarkdown(source, target) {
   if (!window.markdownit) {
     target.textContent = source;

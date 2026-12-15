@@ -1,13 +1,15 @@
-"""媒体上传与无引用文件清理。"""
+"""媒体上传、按链接导入与无引用文件清理。"""
 
 import hashlib
 import mimetypes
 import re
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
+import httpx
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .. import config
 from ..db import connect, utc_now
@@ -25,6 +27,21 @@ ALLOWED_EXTENSIONS = {
     ".wav",
     ".ogg",
     ".m4a",
+}
+
+_EXT_BY_MIME = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/ogg": ".ogg",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
 }
 
 
@@ -133,9 +150,6 @@ async def upload_media(
 
     config.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     dest = config.MEDIA_DIR / name
-    if dest.exists():
-        raise HTTPException(status_code=409, detail="同名媒体已存在，不会覆盖")
-
     temp = dest.with_name(f".{dest.name}.upload")
     digest = hashlib.sha256()
     size = 0
@@ -147,14 +161,34 @@ async def upload_media(
                     raise HTTPException(status_code=413, detail="媒体文件超过 20MB")
                 digest.update(chunk)
                 out.write(chunk)
+        if dest.exists():
+            if _same_content(dest, digest.hexdigest(), size):
+                temp.unlink(missing_ok=True)
+                _register_media(name, digest.hexdigest(), size)
+                return {"filename": name, "size": size}
+            raise HTTPException(
+                status_code=409, detail="同名媒体已存在且内容不同，不会覆盖"
+            )
         temp.replace(dest)
     except HTTPException:
         temp.unlink(missing_ok=True)
         raise
     except OSError as exc:
         temp.unlink(missing_ok=True)
-        raise HTTPException(status_code=500, detail=f"写入媒体失败：{exc}") from exc
+        raise HTTPException(status_code=400, detail=f"写入媒体失败：{exc}") from exc
 
+    _register_media(name, digest.hexdigest(), size)
+    return {"filename": name, "size": size}
+
+
+def _same_content(path: Path, sha256: str, size: int) -> bool:
+    """同名文件内容一致就复用，避免重复上传同一张图报错。"""
+    if path.stat().st_size != size:
+        return False
+    return hashlib.sha256(path.read_bytes()).hexdigest() == sha256
+
+
+def _register_media(name: str, sha256: str, size: int) -> None:
     mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
     with closing(connect()) as conn, conn:
         conn.execute(
@@ -162,6 +196,93 @@ async def upload_media(
             "VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(filename) DO UPDATE SET sha256 = excluded.sha256, "
             "size = excluded.size, mime = excluded.mime, path = excluded.path",
-            (name, digest.hexdigest(), size, mime, name, utc_now()),
+            (name, sha256, size, mime, name, utc_now()),
         )
-    return {"filename": name, "size": size}
+
+
+class FetchUrlIn(BaseModel):
+    url: str = Field(max_length=2048)
+
+
+async def _fetch_bytes(url: str) -> tuple[str, bytes]:
+    """下载 http(s) 资源，返回 (content-type, 内容)，超过上传上限直接 413。"""
+    async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+        async with client.stream(
+            "GET", url, headers={"User-Agent": "cardmine-media/1.0"}
+        ) as response:
+            if response.status_code >= 400:
+                raise HTTPException(
+                    status_code=400, detail=f"下载失败：HTTP {response.status_code}"
+                )
+            content_type = (
+                response.headers.get("content-type", "").split(";")[0].strip().lower()
+            )
+            chunks: list[bytes] = []
+            size = 0
+            async for chunk in response.aiter_bytes(1024 * 1024):
+                size += len(chunk)
+                if size > config.MAX_MEDIA_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="媒体文件超过 20MB")
+                chunks.append(chunk)
+    return content_type, b"".join(chunks)
+
+
+MAX_URL_STEM_LENGTH = 60
+
+
+def _url_media_name(url: str, content_type: str, data: bytes) -> str:
+    """把链接收敛成安全的媒体文件名；收敛不出来时用内容摘要兜底。"""
+    name = _safe_name(unquote(urlparse(url).path))
+    stem = Path(name).stem
+    extension = Path(name).suffix.lower()
+    if extension not in ALLOWED_EXTENSIONS:
+        extension = _EXT_BY_MIME.get(content_type, "")
+    if not extension:
+        return ""
+    if not stem or stem.startswith("."):
+        return f"{hashlib.sha256(data).hexdigest()[:8]}{extension}"
+    return f"{stem[:MAX_URL_STEM_LENGTH]}{extension}"
+
+
+def _free_name(name: str, data: bytes) -> tuple[str, bool]:
+    """同名文件内容一致就复用，否则追加内容摘要，避免覆盖已有媒体。"""
+    dest = config.MEDIA_DIR / name
+    if not dest.is_file():
+        return name, False
+    if dest.read_bytes() == data:
+        return name, True
+    digest = hashlib.sha256(data).hexdigest()[:8]
+    return f"{Path(name).stem}-{digest}{Path(name).suffix}", False
+
+
+@router.post("/fetch-url")
+async def fetch_media_url(payload: FetchUrlIn) -> dict:
+    url = payload.url.strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="只支持 http/https 链接")
+    try:
+        content_type, data = await _fetch_bytes(url)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=400, detail=f"下载失败：{exc}") from exc
+    if not data:
+        raise HTTPException(status_code=400, detail="链接返回了空文件")
+    name = _url_media_name(url, content_type, data)
+    if not name:
+        raise HTTPException(
+            status_code=400, detail="链接不是受支持的图片或音频类型"
+        )
+
+    config.MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    name, reused = _free_name(name, data)
+    if not reused:
+        dest = config.MEDIA_DIR / name
+        temp = dest.with_name(f".{dest.name}.upload")
+        try:
+            temp.write_bytes(data)
+            temp.replace(dest)
+        except OSError as exc:
+            temp.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"写入媒体失败：{exc}") from exc
+    _register_media(name, hashlib.sha256(data).hexdigest(), len(data))
+    return {"filename": name, "size": len(data), "content_type": content_type}

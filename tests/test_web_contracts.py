@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "app" / "web"
@@ -223,6 +224,96 @@ class WebApiContractTest(unittest.TestCase):
         self.assertEqual(search("00%"), [])
         # 只有空白的查询等于不带关键词
         self.assertEqual(search("   "), sorted(front for front, _ in rows))
+
+    def test_media_fetch_url_downloads_into_local_media(self):
+        from cardmine.api import media as api_media
+
+        png = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+
+        async def fake_fetch(url):
+            return "image/png", png
+
+        url = "https://img.example.com/blog/2020/a/b.png"
+        with mock.patch.object(api_media, "_fetch_bytes", fake_fetch):
+            resp = self.client.post("/api/media/fetch-url", json={"url": url})
+        self.assertEqual(resp.status_code, 200)
+        name = resp.json()["filename"]
+        self.assertEqual(name, "b.png")
+        self.assertEqual((config.MEDIA_DIR / name).read_bytes(), png)
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT size, mime FROM media WHERE filename = ?", (name,)
+            ).fetchone()
+        self.assertEqual((row["size"], row["mime"]), (len(png), "image/png"))
+
+        # 同一链接重复导入复用同名文件，不报错
+        with mock.patch.object(api_media, "_fetch_bytes", fake_fetch):
+            again = self.client.post("/api/media/fetch-url", json={"url": url})
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["filename"], name)
+
+    def test_media_fetch_url_rejects_unsupported_input(self):
+        from cardmine.api import media as api_media
+
+        local = self.client.post(
+            "/api/media/fetch-url", json={"url": "file:///etc/passwd"}
+        )
+        self.assertEqual(local.status_code, 400)
+        self.assertIn("http", local.json()["detail"])
+
+        async def fake_html(url):
+            return "text/html", b"<html></html>"
+
+        with mock.patch.object(api_media, "_fetch_bytes", fake_html):
+            page = self.client.post(
+                "/api/media/fetch-url", json={"url": "https://example.com/page"}
+            )
+        self.assertEqual(page.status_code, 400)
+        self.assertIn("图片", page.json()["detail"])
+
+    def test_media_upload_is_idempotent_for_same_content(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"1" * 32
+        first = self.client.post(
+            "/api/media/upload?filename=dup.png",
+            files={"file": ("dup.png", png, "image/png")},
+        )
+        self.assertEqual(first.status_code, 200)
+        again = self.client.post(
+            "/api/media/upload?filename=dup.png",
+            files={"file": ("dup.png", png, "image/png")},
+        )
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["filename"], "dup.png")
+
+        changed = self.client.post(
+            "/api/media/upload?filename=dup.png",
+            files={"file": ("dup.png", b"\x89PNG\r\n\x1a\n" + b"2" * 32, "image/png")},
+        )
+        self.assertEqual(changed.status_code, 409)
+        self.assertIn("内容不同", changed.json()["detail"])
+
+    def test_media_fetch_url_sanitizes_names(self):
+        from cardmine.api import media as api_media
+
+        png = b"\x89PNG\r\n\x1a\n" + b"3" * 32
+
+        async def fake_fetch(url):
+            return "image/png", png
+
+        long_url = f"https://example.com/{'a' * 300}.png"
+        names = {}
+        with mock.patch.object(api_media, "_fetch_bytes", fake_fetch):
+            for url in (long_url, "https://example.com/.png", "https://example.com/"):
+                resp = self.client.post("/api/media/fetch-url", json={"url": url})
+                self.assertEqual(resp.status_code, 200, url)
+                names[url] = resp.json()["filename"]
+                self.assertFalse(names[url].startswith("."), url)
+
+        self.assertEqual(names[long_url], f"{'a' * 60}.png")
+        self.assertRegex(names["https://example.com/.png"], r"^[0-9a-f]{8}\.png$")
+        self.assertEqual(
+            names["https://example.com/"], names["https://example.com/.png"]
+        )
 
     def test_static_and_html_cache_headers_prevent_stale_assets(self):
         html_resp = self.client.get("/posts/1")

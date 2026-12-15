@@ -181,11 +181,17 @@
 
           <div class="editor-split">
             <div class="editor-pane">
-              <div class="pane-title">Markdown 背面</div>
+              <div class="pane-title">
+                <span>Markdown 背面</span>
+                <span class="pane-actions">
+                  <button type="button" class="ghost" id="media-upload-button">插入图片</button>
+                  <button type="button" class="ghost" id="media-url-button">插入图片链接</button>
+                </span>
+              </div>
               <textarea id="back-input"></textarea>
             </div>
             <div class="preview-pane">
-              <div class="pane-title">预览</div>
+              <div class="pane-title"><span>预览</span></div>
               <div class="markdown-body" id="preview"></div>
             </div>
           </div>
