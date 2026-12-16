@@ -27,15 +27,46 @@ class FileSizeCheckTest(unittest.TestCase):
         self._write("app/web/big.js", 801)
         errors = file_size.find_violations(self.root, {}, threshold=800)
         self.assertEqual(len(errors), 1)
-        self.assertIn("app/web/big.js: 801 行，上限 800 行", errors[0])
+        self.assertIn("app/web/big.js: 801 行，超过上限 800 行", errors[0])
 
-    def test_baseline_grants_ratchet_ceiling_only(self):
-        self._write("app/legacy.py", 1000)
-        self._write("app/grown.py", 1001)
-        baseline = {"app/legacy.py": 1000, "app/grown.py": 1000}
+    def test_baseline_is_strict_ratchet(self):
+        self._write("app/exact.py", 900)
+        self._write("app/grown.py", 901)
+        self._write("app/shrunk.py", 899)
+        baseline = {
+            "app/exact.py": 900,
+            "app/grown.py": 900,
+            "app/shrunk.py": 900,
+        }
         errors = file_size.find_violations(self.root, baseline, threshold=800)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("app/grown.py: 901 行，超过基线上限 900 行", errors[0])
+        self.assertIn("app/shrunk.py: 899 行，低于基线 900 行", errors[1])
+
+    def test_stale_baseline_entry_is_reported(self):
+        self._write("app/ok.py", 100)
+        errors = file_size.find_violations(
+            self.root, {"app/gone.py": 900}, threshold=800
+        )
         self.assertEqual(len(errors), 1)
-        self.assertIn("app/grown.py: 1001 行，上限 1000 行", errors[0])
+        self.assertIn("app/gone.py 已不存在", errors[0])
+
+    def test_write_baseline_records_only_files_over_threshold(self):
+        self._write("app/ok.py", 800)
+        self._write("app/big.py", 1200)
+        self._write("app/web/huge.js", 1500)
+        self._write("app/web/vendor/lib.js", 2000)
+        target = self.root / "baseline.txt"
+        file_size.write_baseline(self.root, target, threshold=800, scan_dirs=("app",))
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            file_size.BASELINE_HEADER
+            + "app/big.py 1200\napp/web/huge.js 1500\n",
+        )
+        self.assertEqual(
+            file_size.find_violations(self.root, file_size.load_baseline(target), 800),
+            [],
+        )
 
     def test_vendor_and_non_source_files_are_skipped(self):
         self._write("app/web/vendor/lib.js", 1200)

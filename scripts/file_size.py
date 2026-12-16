@@ -1,7 +1,8 @@
 """单文件行数上限检查。
 
 新文件不超过 THRESHOLD 行；存量超限文件登记在基线里，以基线行数为硬上限，
-只许减少不许增加。
+只许减少不许增加。基线必须与当前行数严格相等：文件变短后需要运行
+`scripts/file_size.py --write-baseline` 收紧上限。
 """
 
 import sys
@@ -13,6 +14,10 @@ BASELINE_PATH = Path(__file__).resolve().with_name("file_size_baseline.txt")
 SCAN_DIRS = ("app", "tests", "scripts")
 SKIP_DIRS = {"vendor", "__pycache__", "node_modules", ".venv"}
 SUFFIXES = {".py", ".js"}
+BASELINE_HEADER = (
+    "# 单文件行数基线：由 scripts/file_size.py --write-baseline 生成，请勿手工修改。\n"
+    "# 这些存量文件已超过脚本阈值，以记录的行数作为硬上限，只许减不许增。\n"
+)
 
 
 def load_baseline(path: Path = BASELINE_PATH) -> dict[str, int]:
@@ -52,19 +57,52 @@ def find_violations(
 ) -> list[str]:
     limits = baseline if baseline is not None else load_baseline()
     errors: list[str] = []
+    seen: set[str] = set()
     for path in iter_source_files(root):
         rel = path.relative_to(root).as_posix()
         lines = count_lines(path)
-        limit = max(threshold, limits.get(rel, 0))
-        if lines > limit:
-            errors.append(f"{rel}: {lines} 行，上限 {limit} 行")
+        if rel in limits:
+            seen.add(rel)
+            limit = max(threshold, limits[rel])
+            if lines > limit:
+                errors.append(f"{rel}: {lines} 行，超过基线上限 {limit} 行")
+            elif lines < limits[rel]:
+                errors.append(
+                    f"{rel}: {lines} 行，低于基线 {limits[rel]} 行，"
+                    "请运行 scripts/file_size.py --write-baseline 收紧基线"
+                )
+        elif lines > threshold:
+            errors.append(f"{rel}: {lines} 行，超过上限 {threshold} 行")
+    for rel in sorted(set(limits) - seen):
+        errors.append(f"基线中的 {rel} 已不存在或不再是源文件，请运行 --write-baseline")
     return errors
 
 
-def main() -> int:
+def write_baseline(
+    root: Path = ROOT,
+    baseline_path: Path = BASELINE_PATH,
+    threshold: int = THRESHOLD,
+    scan_dirs=SCAN_DIRS,
+) -> dict[str, int]:
+    baseline: dict[str, int] = {}
+    for path in iter_source_files(root, scan_dirs):
+        lines = count_lines(path)
+        if lines > threshold:
+            baseline[path.relative_to(root).as_posix()] = lines
+    body = "".join(f"{rel} {count}\n" for rel, count in sorted(baseline.items()))
+    baseline_path.write_text(BASELINE_HEADER + body, encoding="utf-8")
+    return baseline
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if args == ["--write-baseline"]:
+        baseline = write_baseline()
+        print(f"已写入基线：{len(baseline)} 个文件")
+        return 0
     errors = find_violations()
     if errors:
-        print("单文件行数超限（请拆分文件，或下调 scripts/file_size_baseline.txt）：")
+        print("单文件行数检查未通过：")
         for error in errors:
             print(f"  {error}")
         return 1
