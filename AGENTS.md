@@ -19,3 +19,11 @@ Local markdown files under `.scratch/`. See `docs/agents/issue-tracker.md`.
 ### Domain docs
 
 Single-context (`GLOSSARY.md` + `docs/adr/`). See `docs/agents/domain.md`.
+
+## 提交与推送
+
+- 完成一个任务且检查通过后，自动 `git commit` 并 `git push` 到 `origin` 当前分支，无需逐次询问。
+- 只暂存本次改动涉及的文件，不把无关的未提交改动一并提交。
+- 提交信息沿用 Conventional Commits（`feat:` / `fix:` / `docs:` / `chore:` / `style:`），说明具体改动。
+- 不跳过提交钩子（禁止 `--no-verify`），不改写已推送历史（禁止 `--amend`、强推）。
+- 探索性、未完成或用户明确要求先不提交的改动不自动提交。
