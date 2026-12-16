@@ -3915,6 +3915,10 @@ button.mention-locate {
   width: min(480px, 100%);
 }
 
+.media-modal:focus {
+  outline: none;
+}
+
 .media-drop-zone {
   padding: 18px 16px;
 }

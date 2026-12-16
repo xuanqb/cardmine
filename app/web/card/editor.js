@@ -18,6 +18,9 @@ const editorSplit = document.querySelector(".editor-split");
 const editorSurface = document.getElementById("editor-surface");
 const mediaInsertButton = document.getElementById("media-insert-button");
 const mediaModal = document.getElementById("media-modal");
+const mediaModalDialog = mediaModal
+  ? mediaModal.querySelector(".media-modal")
+  : null;
 const mediaDropZone = document.getElementById("media-drop-zone");
 const mediaFileInput = document.getElementById("media-file-input");
 const mediaDropLabel = document.getElementById("media-drop-label");
@@ -72,8 +75,12 @@ function insertMarkdown(text) {
   updateDirty();
 }
 
+const MEDIA_EXTENSION_RE = /\.(png|jpe?g|gif|webp|mp3|wav|ogg|m4a)$/i;
+
 function isMediaFile(file) {
-  return Boolean(file && /^(image|audio)\//.test(file.type));
+  if (!file) return false;
+  if (/^(image|audio)\//.test(file.type)) return true;
+  return MEDIA_EXTENSION_RE.test(file.name || "");
 }
 
 function clipboardMediaFiles(clipboard) {
@@ -110,6 +117,17 @@ function isValidHttpUrl(value) {
   } catch {
     return false;
   }
+}
+
+function extractClipboardUrl(clipboard) {
+  if (!clipboard) return "";
+  const rawText = (clipboard.getData("text") || "").trim();
+  const fromText = extractMediaUrl(rawText);
+  if (isValidHttpUrl(fromText)) return fromText;
+  const rawHtml = clipboard.getData("text/html") || "";
+  const fromHtml = extractMediaUrl(rawHtml);
+  if (isValidHttpUrl(fromHtml)) return fromHtml;
+  return fromText || rawText;
 }
 
 async function withButtonBusy(button, busyText, task) {
@@ -202,7 +220,11 @@ function openMediaModal() {
   if (mediaFileInput) mediaFileInput.value = "";
   setMediaModalBusy(false);
   mediaModal.hidden = false;
-  if (mediaUrlInput) mediaUrlInput.focus();
+  if (mediaModalDialog) {
+    mediaModalDialog.focus();
+  } else {
+    mediaModal.focus();
+  }
 }
 
 async function handleModalFiles(rawFiles) {
@@ -280,23 +302,33 @@ function bindMediaModal() {
     if (event.dataTransfer?.files?.length) event.preventDefault();
   });
 
-  mediaModal.addEventListener("paste", (event) => {
-    if (mediaModalBusy) return;
-    const files = clipboardMediaFiles(event.clipboardData);
-    if (files.length) {
-      event.preventDefault();
-      handleModalFiles(files);
-      return;
-    }
-    if (event.target !== mediaUrlInput) {
-      const text = (event.clipboardData?.getData("text") || "").trim();
+  document.addEventListener(
+    "paste",
+    (event) => {
+      if (!isMediaModalOpen()) return;
+      if (mediaModalBusy) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      const files = clipboardMediaFiles(event.clipboardData);
+      if (files.length) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleModalFiles(files);
+        return;
+      }
+      if (event.target === mediaUrlInput) return;
+      const text = extractClipboardUrl(event.clipboardData);
       if (text) {
         event.preventDefault();
-        mediaUrlInput.value = extractMediaUrl(text) || text;
+        event.stopPropagation();
+        mediaUrlInput.value = text;
         mediaUrlInput.focus();
       }
-    }
-  });
+    },
+    true,
+  );
 
   mediaUrlForm.addEventListener("submit", async (event) => {
     event.preventDefault();
