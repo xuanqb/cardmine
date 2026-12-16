@@ -152,6 +152,57 @@ class SamePostFlagTest(unittest.TestCase):
         self.assertEqual(review.list_candidates("pending", 1, 10, "学习率 爆炸")["total"], 1)
         self.assertEqual(review.list_candidates("pending", 1, 10, "学习率 不存在")["total"], 0)
 
+    def test_candidate_group_filter_uses_top_level_group_of_either_side(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(NULL, 'G1', 'G1')"
+            ).lastrowid
+            sub = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(?, 'Sub', 'G1/Sub')",
+                (g1,),
+            ).lastrowid
+            g2 = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(NULL, 'G2', 'G2')"
+            ).lastrowid
+
+            def card(front, module_id, group_id):
+                return conn.execute(
+                    "INSERT INTO knowledge_point"
+                    "(front_md, front_norm, module_id, group_id, created_at, updated_at) "
+                    "VALUES(?, ?, ?, ?, ?, ?)",
+                    (front, front, module_id, group_id, TS, TS),
+                ).lastrowid
+
+            a1 = card("G1子模块卡", sub, g1)
+            a2 = card("G1顶卡", g1, g1)
+            b1 = card("G2卡1", g2, g2)
+            b2 = card("G2卡2", g2, g2)
+            u1 = card("未分组卡1", None, None)
+            u2 = card("未分组卡2", None, None)
+            for left, right, score in (
+                (a1, a2, 0.95),
+                (b1, b2, 0.93),
+                (a1, b1, 0.91),
+                (u1, u2, 0.89),
+            ):
+                conn.execute(
+                    "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, created_at) "
+                    "VALUES(?, ?, ?, ?)",
+                    (left, right, score, TS),
+                )
+
+        def pairs(**kwargs):
+            data = review.list_candidates("pending", 1, 10, **kwargs)
+            return data["total"], {
+                (item["left_kp_id"], item["right_kp_id"]) for item in data["items"]
+            }
+
+        self.assertEqual(pairs()[0], 4)
+        # 子模块卡片按所属顶层组过滤；跨组候选在任一侧所属组下都可见
+        self.assertEqual(pairs(group_id=g1), (2, {(a1, a2), (a1, b1)}))
+        self.assertEqual(pairs(group_id=g2), (2, {(b1, b2), (a1, b1)}))
+        self.assertEqual(pairs(group_id=999999), (0, set()))
+
     def test_attaches_left_and_right_sources_when_mention_is_null(self):
         with closing(db.connect()) as conn, conn:
             left = self._seed(conn, "左面经", ["左卡"])

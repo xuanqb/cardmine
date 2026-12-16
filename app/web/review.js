@@ -16,7 +16,15 @@ const batchButtons = {
   ignore: document.getElementById("batch-ignore"),
 };
 
-const state = { page: 1, pageSize: 10, total: 0, q: "", status: "pending" };
+const groupFilter = document.getElementById("group-filter");
+const state = {
+  page: 1,
+  pageSize: 10,
+  total: 0,
+  q: "",
+  status: "pending",
+  groupId: null,
+};
 const actionState = { page: 1, pageSize: 10, total: 0 };
 const selected = new Set();
 const keepSide = new Map();
@@ -400,6 +408,20 @@ function updateBatchButtons() {
   }
 }
 
+async function loadGroups() {
+  try {
+    const roots = await fetchJSON("/api/modules");
+    for (const group of roots) {
+      const option = document.createElement("option");
+      option.value = String(group.id);
+      option.textContent = group.name;
+      groupFilter.append(option);
+    }
+  } catch (error) {
+    // 组列表加载失败时保留「全部组」选项
+  }
+}
+
 async function loadCandidates() {
   const params = new URLSearchParams({
     page: state.page,
@@ -407,6 +429,7 @@ async function loadCandidates() {
     status: state.status,
   });
   if (state.q) params.set("q", state.q);
+  if (state.groupId !== null) params.set("group_id", String(state.groupId));
   try {
     const data = await fetchJSON(`/api/dup-candidates?${params.toString()}`);
     renderCandidates(data);
@@ -679,6 +702,13 @@ document.getElementById("search").addEventListener(
   }, 300),
 );
 
+groupFilter.addEventListener("change", (event) => {
+  state.groupId = event.target.value ? Number(event.target.value) : null;
+  state.page = 1;
+  selected.clear();
+  loadCandidates();
+});
+
 document.getElementById("status-filter").addEventListener("change", (event) => {
   state.status = event.target.value;
   state.page = 1;
@@ -733,5 +763,6 @@ actionNext.addEventListener("click", () => {
 scanButton.addEventListener("click", () => runScan("verify"));
 scanFastButton.addEventListener("click", () => runScan("vector"));
 
+loadGroups();
 loadCandidates();
 loadActions();

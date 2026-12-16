@@ -214,6 +214,7 @@ def list_candidates(
     page: int = 1,
     page_size: int = 20,
     q: str | None = None,
+    group_id: int | None = None,
 ) -> dict:
     page = max(1, page)
     page_size = min(100, max(1, page_size))
@@ -222,6 +223,10 @@ def list_candidates(
     if status and status != "all":
         conditions.append("c.status = ?")
         params.append(status)
+    if group_id is not None:
+        # 只按顶层组过滤；跨组遗留候选在任一侧所属组下都可见
+        conditions.append("(lk.group_id = ? OR rk.group_id = ?)")
+        params.extend([group_id, group_id])
     terms = split_terms(q)
     if terms:
         clause, term_params = term_filter(terms, ("lk.front_md", "rk.front_md"))

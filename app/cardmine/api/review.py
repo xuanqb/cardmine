@@ -54,10 +54,11 @@ def _cleanup_unclaimed_notes(result: dict, enabled: bool) -> dict:
 def list_candidates(
     status: str = "pending",
     q: str | None = None,
+    group_id: int | None = Query(None, ge=1),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ) -> dict:
-    return review.list_candidates(status, page, page_size, q)
+    return review.list_candidates(status, page, page_size, q, group_id)
 
 
 @router.post("/dup-candidates/{candidate_id}/resolve")
