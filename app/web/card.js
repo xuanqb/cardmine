@@ -26,7 +26,7 @@ import {
   renderVariants,
 } from "./card/info.js";
 import { renderCardQueueNav } from "./card/queue.js";
-import { closeSplit, initSplitModal, isSplitOpen } from "./card/split.js";
+import { initSplitModal } from "./card/split.js";
 import { cardId, showToast, state } from "./card/state.js";
 
 function renderCardSections() {
@@ -61,10 +61,6 @@ async function init() {
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && isMediaModalOpen()) {
         closeMediaModal();
-        return;
-      }
-      if (event.key === "Escape" && isSplitOpen()) {
-        closeSplit();
         return;
       }
       if (event.key === "Escape" && isAIDrawerOpen()) {
