@@ -504,12 +504,7 @@ document
   .addEventListener("click", openGroupModal);
 groupForm.addEventListener("submit", submitGroupForm);
 groupModalCancel.addEventListener("click", closeGroupModal);
-groupModal.addEventListener("click", (event) => {
-  if (event.target === groupModal) closeGroupModal();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !groupModal.hidden) closeGroupModal();
-});
+window.cm.bindModalDismiss(groupModal, closeGroupModal);
 document.getElementById("feed-form").addEventListener("submit", submitFeed);
 document
   .getElementById("feed-cancel")

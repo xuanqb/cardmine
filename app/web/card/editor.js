@@ -255,9 +255,7 @@ function bindMediaModal() {
   if (mediaModalCancel) {
     mediaModalCancel.addEventListener("click", closeMediaModal);
   }
-  mediaModal.addEventListener("click", (event) => {
-    if (event.target === mediaModal) closeMediaModal();
-  });
+  window.cm.bindModalDismiss(mediaModal, closeMediaModal);
 
   if (mediaFileInput) {
     mediaFileInput.addEventListener("change", () => {

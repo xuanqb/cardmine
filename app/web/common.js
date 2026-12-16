@@ -49,6 +49,30 @@ window.cm = (() => {
     };
   }
 
+  // 弹窗关闭语义：取消按钮、Esc，或按下与松开都落在蒙层上的点击。
+  // 只在蒙层上松手不算：在弹窗内选中文字后拖到蒙层松手，浏览器仍会派发一次
+  // target 为蒙层的 click，按 click 判定会误关弹窗。
+  function bindModalDismiss(backdrop, close) {
+    if (!backdrop) return;
+    let pressOnBackdrop = false;
+    backdrop.addEventListener("pointerdown", (event) => {
+      pressOnBackdrop = event.target === backdrop;
+    });
+    backdrop.addEventListener("pointerup", (event) => {
+      pressOnBackdrop = pressOnBackdrop && event.target === backdrop;
+    });
+    backdrop.addEventListener("click", (event) => {
+      const onBackdrop = pressOnBackdrop && event.target === backdrop;
+      pressOnBackdrop = false;
+      if (onBackdrop) close();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      if (backdrop.hidden) return;
+      close();
+    });
+  }
+
   function formatTime(value) {
     if (!value) return "—";
     const date = new Date(value);
@@ -227,6 +251,7 @@ window.cm = (() => {
   return {
     fetchJSON,
     debounce,
+    bindModalDismiss,
     formatTime,
     flattenModules,
     statusMeta,

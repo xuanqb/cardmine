@@ -1604,14 +1604,8 @@ clearSelectionButton.addEventListener("click", () => {
 });
 mergeCancel.addEventListener("click", closeMergeModal);
 mergeConfirm.addEventListener("click", confirmMerge);
-mergeModal.addEventListener("click", (event) => {
-  if (event.target === mergeModal) closeMergeModal();
-});
 moduleModalCancel.addEventListener("click", closeModuleModal);
 moduleModalConfirm.addEventListener("click", confirmModuleModal);
-moduleModal.addEventListener("click", (event) => {
-  if (event.target === moduleModal) closeModuleModal();
-});
 moduleModalBody.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.target.tagName === "INPUT") {
     event.preventDefault();
@@ -1620,9 +1614,9 @@ moduleModalBody.addEventListener("keydown", (event) => {
 });
 cardModuleCancel.addEventListener("click", closeCardModuleModal);
 cardModuleConfirm.addEventListener("click", confirmCardModuleMove);
-cardModuleModal.addEventListener("click", (event) => {
-  if (event.target === cardModuleModal) closeCardModuleModal();
-});
+window.cm.bindModalDismiss(mergeModal, closeMergeModal);
+window.cm.bindModalDismiss(moduleModal, closeModuleModal);
+window.cm.bindModalDismiss(cardModuleModal, closeCardModuleModal);
 document.addEventListener("pointerdown", (event) => {
   if (!moduleMenu) return;
   if (moduleMenu.contains(event.target)) return;
@@ -1633,9 +1627,6 @@ window.addEventListener("resize", closeModuleMenu);
 window.addEventListener("scroll", closeModuleMenu, true);
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
-  if (!mergeModal.hidden) closeMergeModal();
-  if (!moduleModal.hidden) closeModuleModal();
-  if (!cardModuleModal.hidden) closeCardModuleModal();
   closeModuleMenu();
 });
 

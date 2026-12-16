@@ -7,10 +7,8 @@ import {
 } from "./card/chat.js";
 import {
   canSave,
-  closeMediaModal,
   getBack,
   initEditor,
-  isMediaModalOpen,
   markClean,
   renderPreview,
   save,
@@ -26,7 +24,7 @@ import {
   renderVariants,
 } from "./card/info.js";
 import { renderCardQueueNav } from "./card/queue.js";
-import { closeSplit, initSplitModal, isSplitOpen } from "./card/split.js";
+import { initSplitModal } from "./card/split.js";
 import { cardId, showToast, state } from "./card/state.js";
 
 function renderCardSections() {
@@ -59,14 +57,6 @@ async function init() {
     await loadThreads();
 
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && isMediaModalOpen()) {
-        closeMediaModal();
-        return;
-      }
-      if (event.key === "Escape" && isSplitOpen()) {
-        closeSplit();
-        return;
-      }
       if (event.key === "Escape" && isAIDrawerOpen()) {
         closeAIDrawer();
         return;

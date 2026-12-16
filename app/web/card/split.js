@@ -77,10 +77,6 @@ function addSplitRow(front = "", back = "") {
   return row;
 }
 
-export function isSplitOpen() {
-  return !splitModal.hidden;
-}
-
 export function closeSplit() {
   splitModal.hidden = true;
 }
@@ -164,4 +160,5 @@ export function initSplitModal({ getBack, markClean }) {
   });
   splitCancel.addEventListener("click", closeSplit);
   splitConfirm.addEventListener("click", submitSplit);
+  window.cm.bindModalDismiss(splitModal, closeSplit);
 }
