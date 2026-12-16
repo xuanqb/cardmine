@@ -408,6 +408,29 @@ function updateBatchButtons() {
   }
 }
 
+const STATUS_VALUES = new Set(["pending", "kept", "ignored", "all"]);
+
+function restoreState() {
+  const params = new URLSearchParams(window.location.search);
+  const status = params.get("status");
+  if (STATUS_VALUES.has(status)) state.status = status;
+  state.q = (params.get("q") || "").trim();
+  const groupId = Number(params.get("group_id"));
+  if (Number.isInteger(groupId) && groupId > 0) state.groupId = groupId;
+  const page = Number(params.get("page"));
+  if (Number.isInteger(page) && page > 1) state.page = page;
+  document.getElementById("search").value = state.q;
+  document.getElementById("status-filter").value = state.status;
+}
+
+function syncUrl() {
+  const params = new URLSearchParams({ status: state.status });
+  if (state.q) params.set("q", state.q);
+  if (state.groupId !== null) params.set("group_id", String(state.groupId));
+  if (state.page > 1) params.set("page", String(state.page));
+  window.history.replaceState(null, "", `/review?${params.toString()}`);
+}
+
 async function loadGroups() {
   try {
     const roots = await fetchJSON("/api/modules");
@@ -417,12 +440,20 @@ async function loadGroups() {
       option.textContent = group.name;
       groupFilter.append(option);
     }
+    if (state.groupId !== null) {
+      const exists = [...groupFilter.options].some(
+        (opt) => opt.value === String(state.groupId),
+      );
+      if (exists) groupFilter.value = String(state.groupId);
+      else state.groupId = null;
+    }
   } catch (error) {
     // 组列表加载失败时保留「全部组」选项
   }
 }
 
 async function loadCandidates() {
+  syncUrl();
   const params = new URLSearchParams({
     page: state.page,
     page_size: state.pageSize,
@@ -763,6 +794,6 @@ actionNext.addEventListener("click", () => {
 scanButton.addEventListener("click", () => runScan("verify"));
 scanFastButton.addEventListener("click", () => runScan("vector"));
 
-loadGroups();
-loadCandidates();
+restoreState();
+loadGroups().then(loadCandidates);
 loadActions();
