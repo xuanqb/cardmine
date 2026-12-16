@@ -39,7 +39,7 @@ function bigrams(str) {
   return out;
 }
 
-function containmentScore(needle, hay) {
+function matchScore(needle, hay) {
   if (!needle || !hay) return 0;
   if (hay.includes(needle)) return 1;
   if (needle.length >= 14 && hay.includes(needle.slice(0, 14))) return 0.92;
@@ -50,7 +50,88 @@ function containmentScore(needle, hay) {
   for (const bg of nb) {
     if (hb.has(bg)) hits += 1;
   }
-  return hits / nb.size;
+  const forward = hits / nb.size;
+  if (hb.size < 2) return forward;
+  let overlap = hits / Math.min(nb.size, hb.size);
+  if (hay.length < needle.length) {
+    // 原文常是短语，问法是扩写句；按原文长度相对问法做衰减，避免标题抢绑
+    overlap *= 0.6 + (0.4 * hay.length) / needle.length;
+  }
+  return Math.max(forward, overlap);
+}
+
+const MATCH_THRESHOLD = 0.42;
+
+function alignMentions(mentions, segments) {
+  const unique = [];
+  const seen = new Set();
+  for (const mention of mentions) {
+    const key = normText(mention.raw_text);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const ctxNorm = normText(mention.context_md);
+    unique.push({ key, ctxNorm, ctxHead: ctxNorm.slice(0, 48) });
+  }
+  const rows = unique.length;
+  const cols = segments.length;
+  if (!rows || !cols) return new Map();
+
+  const weights = unique.map((item) =>
+    segments.map((segment) => {
+      const raw = matchScore(item.key, segment.norm);
+      const ctx = item.ctxHead
+        ? matchScore(item.ctxHead, segment.norm) * 0.94
+        : 0;
+      const reverse =
+        item.ctxNorm &&
+        segment.norm.length >= 10 &&
+        item.ctxNorm.includes(segment.norm)
+          ? 0.82
+          : 0;
+      return Math.max(raw, ctx, reverse);
+    }),
+  );
+
+  // 提及与原文段落都按出现顺序单调对齐，全局择优避免错绑后挤掉正确段落
+  const dp = Array.from({ length: rows + 1 }, () => new Float64Array(cols + 1));
+  const take = Array.from({ length: rows + 1 }, () => new Uint8Array(cols + 1));
+  for (let i = 1; i <= rows; i += 1) {
+    for (let j = 1; j <= cols; j += 1) {
+      let best = dp[i - 1][j];
+      let choice = 1;
+      if (dp[i][j - 1] > best) {
+        best = dp[i][j - 1];
+        choice = 2;
+      }
+      const score = weights[i - 1][j - 1];
+      if (score >= MATCH_THRESHOLD) {
+        const weighted = dp[i - 1][j - 1] + score * score;
+        if (weighted > best) {
+          best = weighted;
+          choice = 3;
+        }
+      }
+      dp[i][j] = best;
+      take[i][j] = choice;
+    }
+  }
+
+  const matches = new Map();
+  let i = rows;
+  let j = cols;
+  while (i > 0 && j > 0) {
+    const choice = take[i][j];
+    if (choice === 3) {
+      matches.set(unique[i - 1].key, j - 1);
+      i -= 1;
+      j -= 1;
+    } else if (choice === 2) {
+      j -= 1;
+    } else {
+      i -= 1;
+    }
+  }
+  return matches;
 }
 
 function segmentCleanBody(root) {
@@ -144,46 +225,21 @@ function activateMention(id, target, behavior = "smooth") {
 }
 
 function linkMentions(mentions, segments) {
-  const used = new Set();
-  const boundByText = new Map();
-  let cursor = 0;
+  const matches = alignMentions(mentions, segments);
+  const bound = new Set();
 
   mentions.forEach((mention, idx) => {
     const entry = mentionMap.get(String(mention.id));
-    if (!entry || entry.seg) return;
+    if (!entry) return;
+    const segIdx = matches.get(normText(mention.raw_text));
+    if (segIdx === undefined) return;
 
-    const rawNorm = normText(mention.raw_text);
-    const bound = boundByText.get(rawNorm);
-    if (bound) {
-      entry.seg = bound;
-      return;
-    }
-    const ctxNorm = normText(mention.context_md);
-    const ctxHead = ctxNorm.slice(0, 48);
+    const segEl = segments[segIdx].el;
+    entry.seg = segEl;
+    if (entry.locateBtn) entry.locateBtn.hidden = false;
+    if (bound.has(segIdx)) return;
+    bound.add(segIdx);
 
-    let bestIdx = -1;
-    let bestScore = 0;
-
-    for (let i = 0; i < segments.length; i += 1) {
-      if (used.has(i)) continue;
-      const segNorm = segments[i].norm;
-      const rawScore = containmentScore(rawNorm, segNorm);
-      const ctxScore = ctxHead ? containmentScore(ctxHead, segNorm) * 0.94 : 0;
-      const reverseCtx =
-        ctxNorm && segNorm.length >= 10 && ctxNorm.includes(segNorm) ? 0.82 : 0;
-      let score = Math.max(rawScore, ctxScore, reverseCtx);
-      if (score >= 0.42 && i >= cursor) score += 0.03;
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    }
-
-    if (bestIdx === -1 || bestScore < 0.42) return;
-    used.add(bestIdx);
-    cursor = bestIdx;
-
-    const segEl = segments[bestIdx].el;
     const seq = mention.seq || idx + 1;
     segEl.classList.add("clean-linked");
     segEl.dataset.mentionId = String(mention.id);
@@ -205,10 +261,6 @@ function linkMentions(mentions, segments) {
       if (event.target.closest("a")) return;
       activateMention(mention.id, "left");
     });
-
-    entry.seg = segEl;
-    boundByText.set(rawNorm, segEl);
-    if (entry.locateBtn) entry.locateBtn.hidden = false;
   });
 }
 
