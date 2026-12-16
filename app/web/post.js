@@ -108,7 +108,7 @@ function setHoverMention(id, on) {
   if (entry.seg) entry.seg.classList.toggle("is-hover", on);
 }
 
-function activateMention(id, target) {
+function activateMention(id, target, behavior = "smooth") {
   const key = String(id);
   if (activeMentionId && activeMentionId !== key) {
     const prev = mentionMap.get(activeMentionId);
@@ -126,20 +126,20 @@ function activateMention(id, target) {
   if (target === "both") {
     const twoCol = window.matchMedia("(min-width: 1021px)").matches;
     if (twoCol) {
-      entry.card.scrollIntoView({ behavior: "smooth", block: "center" });
+      entry.card.scrollIntoView({ behavior, block: "center" });
       if (entry.seg) {
-        entry.seg.scrollIntoView({ behavior: "smooth", block: "center" });
+        entry.seg.scrollIntoView({ behavior, block: "center" });
       }
     } else {
       (entry.seg || entry.card).scrollIntoView({
-        behavior: "smooth",
+        behavior,
         block: "center",
       });
     }
   } else if (target === "right" && entry.seg) {
-    entry.seg.scrollIntoView({ behavior: "smooth", block: "center" });
+    entry.seg.scrollIntoView({ behavior, block: "center" });
   } else if (target === "left") {
-    entry.card.scrollIntoView({ behavior: "smooth", block: "center" });
+    entry.card.scrollIntoView({ behavior, block: "center" });
   }
 }
 
@@ -367,14 +367,14 @@ function locateFromQuery(mentions) {
   const params = new URLSearchParams(window.location.search);
   const mentionId = params.get("mention");
   if (mentionId && mentionMap.has(mentionId)) {
-    requestAnimationFrame(() => activateMention(mentionId, "both"));
+    requestAnimationFrame(() => activateMention(mentionId, "both", "auto"));
     return;
   }
   const kpId = params.get("kp");
   if (kpId) {
     const matched = mentions.find((item) => String(item.kp_id) === kpId);
     if (matched) {
-      requestAnimationFrame(() => activateMention(matched.id, "both"));
+      requestAnimationFrame(() => activateMention(matched.id, "both", "auto"));
     }
   }
 }
