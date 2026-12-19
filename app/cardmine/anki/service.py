@@ -1526,7 +1526,7 @@ def _high_freq_desired(conn, target_id: int) -> dict[int, set[str]]:
     rows = conn.execute(
         """
         SELECT kp.id, kp.group_id, kp.updated_at, s.anki_note_id,
-               COUNT(me.id) AS mentions
+               COUNT(DISTINCT CASE WHEN me.id IS NOT NULL THEN me.post_id || char(0) || COALESCE(me.unit_no, 0) END) AS mentions
         FROM knowledge_point kp
         JOIN anki_sync s
           ON s.kp_id = kp.id AND s.target_id = ?

@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from . import aliases
 from .ai import AIClient, AIError
+from .alias_quality import format_suspect_reason, is_alias_suspect
 from .collect.merge import Merger, _verify_same, drop_vectors
 from .db import connect, utc_now
 from .importer.textfmt import normalize_front
@@ -248,7 +249,8 @@ def list_candidates(
         rows = conn.execute(
             f"""
             SELECT c.id, c.left_kp_id, c.right_kp_id, c.mention_id, c.score,
-                   c.reason, c.status, c.created_at, c.resolved_at,
+                   c.reason, c.trigger_alias_id, c.sim_primary, c.sim_alias,
+                   c.status, c.created_at, c.resolved_at,
                    lk.front_md AS left_front, lk.back_md AS left_back,
                    lk.status AS left_status, lm.path AS left_module,
                    rk.front_md AS right_front, rk.back_md AS right_back,
@@ -516,7 +518,8 @@ def _resolve(
             "pushed_back_hash = NULL, force_push = 1 WHERE kp_id = ?",
             (survivor_id,),
         )
-        aliases.record_merge(conn, action_id, survivor_id, [discarded])
+        demoted = aliases.record_merge(conn, action_id, survivor_id, [discarded])
+        aliases.save_demoted_aliases(conn, action_id, payload, demoted)
         drop_vectors(conn, discarded_id)
         conn.execute("DELETE FROM knowledge_point WHERE id = ?", (discarded_id,))
         _attach_orphan_pending_mentions(conn)
@@ -811,7 +814,8 @@ def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
             "UPDATE knowledge_point SET back_md = ?, updated_at = ? WHERE id = ?",
             (merged_back, now, survivor_id),
         )
-        aliases.record_merge(conn, action_id, survivor_id, source_rows)
+        demoted = aliases.record_merge(conn, action_id, survivor_id, source_rows)
+        aliases.save_demoted_aliases(conn, action_id, payload, demoted)
         for source_id in sources:
             drop_vectors(conn, source_id)
         conn.execute(
@@ -1086,6 +1090,7 @@ def undo_action(action_id: int) -> dict:
 
         if row["action"] in ("merge", "merge_cards"):
             aliases.remove_merge(conn, action_id)
+            aliases.restore_match_modes(conn, payload.get("demoted_aliases") or [])
             kp_ids = [snapshot["id"] for snapshot in payload.get("kps") or []]
             if kp_ids:
                 conn.execute(
@@ -1250,8 +1255,9 @@ def _score_alias_pairs(
     excluded: set[tuple[int, int]],
     threshold: float,
     progress: Progress | None,
-) -> list[tuple[float, int, int, str]]:
-    alias_best: dict[tuple[int, int], tuple[float, int, int, str]] = {}
+) -> list[tuple[float, int, int, str, int, float | None]]:
+    alias_best: dict[tuple[int, int], tuple[float, int, int, str, int, float | None]] = {}
+    owner_vecs = {cid: vec for items in grouped_cards.values() for cid, vec in items}
     total = len(alias_rows)
     for index, alias_row in enumerate(alias_rows, start=1):
         owner = owner_of(alias_row["owner_kp_id"])
@@ -1260,6 +1266,7 @@ def _score_alias_pairs(
         alias_vec = _normalize_vector(alias_row["vector"])
         if alias_vec is None:
             continue
+        owner_vec = owner_vecs.get(owner)
         for active_id, active_vec in grouped_cards.get(alias_row["group_id"], ()):
             if active_id == owner or _pair_key(owner, active_id) in excluded:
                 continue
@@ -1269,7 +1276,10 @@ def _score_alias_pairs(
             key = (owner, active_id)
             current = alias_best.get(key)
             if current is None or score > current[0]:
-                alias_best[key] = (score, owner, active_id, alias_row["front_md"])
+                sim_p = _SUMPROD(owner_vec, active_vec) if owner_vec is not None else None
+                alias_best[key] = (
+                    score, owner, active_id, alias_row["front_md"], int(alias_row["id"]), sim_p
+                )
         if index % 20 == 0:
             _notify(progress, "别名比对", index, total)
     _notify(progress, "别名比对", total, total)
@@ -1347,17 +1357,17 @@ def _scan_vectors_numpy(
 
     alias_rows = aliases.load_blobs(conn, dim)
     total_aliases = len(alias_rows)
-    alias_by_group: dict[int | None, list[tuple[int, str, bytes]]] = {}
+    alias_by_group: dict[int | None, list[tuple[int, int, str, bytes]]] = {}
     for row in alias_rows:
         owner = owner_of(row["owner_kp_id"])
         blob = row["embedding"]
         if owner is None or not blob or len(blob) != blob_bytes:
             continue
         alias_by_group.setdefault(row["group_id"], []).append(
-            (owner, row["front_md"], bytes(blob))
+            (owner, int(row["id"]), row["front_md"], bytes(blob))
         )
 
-    alias_best: dict[tuple[int, int], tuple[float, int, int, str]] = {}
+    alias_best: dict[tuple[int, int], tuple[float, int, int, str, int, float | None]] = {}
     alias_done = 0
     for group_id, entries in alias_by_group.items():
         target = grouped_mats.get(group_id)
@@ -1365,16 +1375,19 @@ def _scan_vectors_numpy(
             alias_done += len(entries)
             continue
         ids_list, unit_mat = target
+        id_to_idx = {kp_id: idx for idx, kp_id in enumerate(ids_list)}
         owners = [entry[0] for entry in entries]
-        alias_fronts = [entry[1] for entry in entries]
+        alias_ids = [entry[1] for entry in entries]
+        alias_fronts = [entry[2] for entry in entries]
         alias_mat = np.frombuffer(
-            b"".join(entry[2] for entry in entries), dtype=np.float32
+            b"".join(entry[3] for entry in entries), dtype=np.float32
         ).reshape(len(entries), dim)
         norms = np.linalg.norm(alias_mat, axis=1, keepdims=True)
         valid = norms[:, 0] > 0.0
         if not np.all(valid):
             keep = valid.tolist()
             owners = [owner for owner, ok in zip(owners, keep) if ok]
+            alias_ids = [aid for aid, ok in zip(alias_ids, keep) if ok]
             alias_fronts = [front for front, ok in zip(alias_fronts, keep) if ok]
             alias_mat = alias_mat[valid]
             norms = norms[valid]
@@ -1400,11 +1413,11 @@ def _scan_vectors_numpy(
                     score = float(s)
                     current = alias_best.get(key)
                     if current is None or score > current[0]:
+                        o_idx = id_to_idx.get(owner)
+                        sim_p = float(unit_mat[o_idx] @ unit_mat[c]) if o_idx is not None else None
                         alias_best[key] = (
-                            score,
-                            owner,
-                            active_id,
-                            alias_fronts[start + r],
+                            score, owner, active_id, alias_fronts[start + r],
+                            alias_ids[start + r], sim_p,
                         )
         alias_done += len(entries)
         _notify(progress, "别名比对", alias_done, total_aliases)
@@ -1555,48 +1568,36 @@ def _scan(
         if vector_only:
             total_to_write = len(shortlist) + len(alias_shortlist)
             now = utc_now()
-            rows_to_insert: list[tuple[int, int, float, str, str]] = []
+            rows_to_insert: list[tuple] = []
             for index, (score, left_id, right_id) in enumerate(shortlist, start=1):
                 rows_to_insert.append(
-                    (
-                        left_id,
-                        right_id,
-                        score,
-                        f"相似度 {score:.2f}（未 AI 复核）",
-                        now,
-                    )
+                    (left_id, right_id, score, f"相似度 {score:.2f}（未 AI 复核）", None, score, None, now)
                 )
                 inserted += 1
                 created_pairs.add(frozenset((left_id, right_id)))
                 if index % 10 == 0:
                     _notify(progress, "写入候选", index, total_to_write)
-            for index, (score, owner_id, active_id, alias_front) in enumerate(
+            for index, (score, owner_id, active_id, alias_front, alias_id, sim_p) in enumerate(
                 alias_shortlist, start=1
             ):
                 pair = frozenset((owner_id, active_id))
                 if pair in created_pairs:
                     continue
-                reason_text = (
-                    f"相似度 {score:.2f}（未 AI 复核；与已合并来源"
-                    f"「{alias_front[:60]}」相似）"
-                )
-                rows_to_insert.append(
-                    (owner_id, active_id, score, reason_text, now)
-                )
+                if is_alias_suspect(sim_p, score):
+                    reason_text = format_suspect_reason(alias_front, score, sim_p or 0.0)
+                else:
+                    reason_text = f"相似度 {score:.2f}（未 AI 复核；与已合并来源「{alias_front[:60]}」相似）"
+                rows_to_insert.append((owner_id, active_id, score, reason_text, alias_id, sim_p, score, now))
                 created_pairs.add(pair)
                 alias_inserted += 1
                 if index % 10 == 0:
-                    _notify(
-                        progress,
-                        "写入候选",
-                        len(shortlist) + index,
-                        total_to_write,
-                    )
+                    _notify(progress, "写入候选", len(shortlist) + index, total_to_write)
             if rows_to_insert:
                 conn.executemany(
                     "INSERT INTO dup_candidate"
-                    "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
-                    "VALUES(?, ?, NULL, ?, ?, ?)",
+                    "(left_kp_id, right_kp_id, mention_id, score, reason, "
+                    " trigger_alias_id, sim_primary, sim_alias, created_at) "
+                    "VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?)",
                     rows_to_insert,
                 )
                 conn.commit()
@@ -1605,9 +1606,7 @@ def _scan(
             for index, (score, left_id, right_id) in enumerate(shortlist, start=1):
                 _notify(progress, "LLM 复核", index - 1, len(shortlist))
                 try:
-                    same, reason = _verify_same(
-                        client, fronts[left_id], fronts[right_id]
-                    )
+                    same, reason = _verify_same(client, fronts[left_id], fronts[right_id])
                 except AIError as exc:
                     errors.append(f"{left_id}-{right_id}: {exc}")
                     continue
@@ -1616,49 +1615,41 @@ def _scan(
                     continue
                 conn.execute(
                     "INSERT INTO dup_candidate"
-                    "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
-                    "VALUES(?, ?, NULL, ?, ?, ?)",
-                    (
-                        left_id,
-                        right_id,
-                        score,
-                        reason or f"相似度 {score:.2f}",
-                        utc_now(),
-                    ),
+                    "(left_kp_id, right_kp_id, mention_id, score, reason, sim_primary, created_at) "
+                    "VALUES(?, ?, NULL, ?, ?, ?, ?)",
+                    (left_id, right_id, score, reason or f"相似度 {score:.2f}", score, utc_now()),
                 )
                 conn.commit()
                 inserted += 1
                 created_pairs.add(frozenset((left_id, right_id)))
             _notify(progress, "LLM 复核", len(shortlist), len(shortlist))
 
-            for index, (score, owner_id, active_id, alias_front) in enumerate(
+            for index, (score, owner_id, active_id, alias_front, alias_id, sim_p) in enumerate(
                 alias_shortlist, start=1
             ):
                 pair = frozenset((owner_id, active_id))
                 if pair in created_pairs:
                     continue
                 _notify(progress, "别名复核", index - 1, len(alias_shortlist))
-                try:
-                    same, reason = _verify_same(
-                        client, fronts[active_id], alias_front
-                    )
-                except AIError as exc:
-                    errors.append(f"alias {owner_id}-{active_id}: {exc}")
-                    continue
-                alias_reviewed += 1
-                if not same:
-                    continue
-                if pair in created_pairs:
-                    continue
-                reason_text = (
-                    f"{reason or f'相似度 {score:.2f}'}（与已合并来源"
-                    f"「{alias_front[:60]}」相似）"
-                )
+                if is_alias_suspect(sim_p, score):
+                    reason_text = format_suspect_reason(alias_front, score, sim_p or 0.0)
+                else:
+                    try:
+                        # 传主卡正面而非别名，防止脏别名误导复核
+                        same, reason = _verify_same(client, fronts[active_id], fronts[owner_id])
+                    except AIError as exc:
+                        errors.append(f"alias {owner_id}-{active_id}: {exc}")
+                        continue
+                    alias_reviewed += 1
+                    if not same or pair in created_pairs:
+                        continue
+                    reason_text = f"{reason or f'相似度 {score:.2f}'}（与已合并来源「{alias_front[:60]}」相似）"
                 conn.execute(
                     "INSERT INTO dup_candidate"
-                    "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
-                    "VALUES(?, ?, NULL, ?, ?, ?)",
-                    (owner_id, active_id, score, reason_text, utc_now()),
+                    "(left_kp_id, right_kp_id, mention_id, score, reason, "
+                    " trigger_alias_id, sim_primary, sim_alias, created_at) "
+                    "VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?)",
+                    (owner_id, active_id, score, reason_text, alias_id, sim_p, score, utc_now()),
                 )
                 conn.commit()
                 created_pairs.add(pair)

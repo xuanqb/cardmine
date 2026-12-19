@@ -219,7 +219,7 @@ def list_cards(
                    COALESCE(s.anki_flag, 0) AS anki_flag,
                    COALESCE(s.flag_clear_pending, 0) AS flag_clear_pending,
                    m.path AS module_path,
-                   (SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id) AS mention_count,
+                   (SELECT COUNT(DISTINCT me.post_id || char(0) || COALESCE(me.unit_no, 0)) FROM mention me WHERE me.kp_id = kp.id) AS mention_count,
                    (SELECT MAX(me.created_at) FROM mention me WHERE me.kp_id = kp.id)
                        AS last_mention_at
             FROM knowledge_point kp
@@ -322,7 +322,7 @@ def list_card_ids(
                 SELECT id, updated_at, mention_count, last_mention_at
                 FROM (
                     SELECT kp.id, kp.updated_at,
-                           (SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id) AS mention_count,
+                           (SELECT COUNT(DISTINCT me.post_id || char(0) || COALESCE(me.unit_no, 0)) FROM mention me WHERE me.kp_id = kp.id) AS mention_count,
                            (SELECT MAX(me.created_at) FROM mention me WHERE me.kp_id = kp.id)
                                AS last_mention_at
                     FROM knowledge_point kp
@@ -372,7 +372,7 @@ def _fetch_detail(conn: sqlite3.Connection, card_id: int) -> dict:
 
     variants = conn.execute(
         """
-        SELECT me.id, me.raw_text, me.status AS mention_status,
+        SELECT me.id, me.raw_text, me.status AS mention_status, me.unit_no,
                me.created_at, p.id AS post_id, p.title AS post_title,
                p.url AS post_url, p.fetched_at
         FROM mention me
@@ -400,7 +400,7 @@ def _fetch_detail(conn: sqlite3.Connection, card_id: int) -> dict:
         and detail.get("ai_front_norm")
         and detail["ai_front_norm"] != detail.get("front_norm")
     )
-    detail["mention_count"] = len(variants)
+    detail["mention_count"] = len({(item["post_id"], item["unit_no"] or 0) for item in variants})
     detail["last_mention_at"] = variants[0]["created_at"] if variants else None
     detail["variants"] = [dict(item) for item in variants]
     detail["sources"] = [dict(item) for item in sources]

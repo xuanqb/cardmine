@@ -284,7 +284,7 @@ def get_post(post_id: int) -> dict:
                    kp.status AS kp_status,
                    CASE
                        WHEN kp.id IS NOT NULL THEN (
-                           SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id
+                           SELECT COUNT(DISTINCT me.post_id || char(0) || COALESCE(me.unit_no, 0)) FROM mention me WHERE me.kp_id = kp.id
                        )
                    END AS mention_count
             FROM mention m LEFT JOIN knowledge_point kp ON kp.id = m.kp_id

@@ -7,6 +7,11 @@ import struct
 
 from .. import aliases, groups
 from ..ai import AIClient, AIError
+from ..alias_quality import (
+    format_suspect_reason,
+    is_alias_suspect,
+    read_card_vector,
+)
 from ..db import utc_now
 from ..importer.textfmt import normalize_front
 
@@ -420,6 +425,8 @@ class Merger:
             return action, kp_id
 
         kp_status: dict[int, str] = {}
+        kp_fronts: dict[int, str] = {}
+        direct_scores: dict[int, float] = {}
         merged_hits: dict[int, dict] = {}
         for kp_id, score in hits:
             if score < self.low:
@@ -432,12 +439,16 @@ class Merger:
             if kp is None or kp["group_id"] != group_id:
                 continue
             kp_status[kp_id] = kp["status"]
+            kp_fronts[kp_id] = kp["front_md"]
+            direct_scores[kp_id] = score
             current = merged_hits.get(kp_id)
             if current is None or score > current["score"]:
                 merged_hits[kp_id] = {
                     "score": score,
-                    "front_md": kp["front_md"],
+                    "primary_front": kp["front_md"],
                     "alias": False,
+                    "alias_id": None,
+                    "alias_front": None,
                     "archived": kp["status"] == "archived",
                 }
 
@@ -454,39 +465,67 @@ class Merger:
             if owner is None or alias_row["group_id"] != group_id:
                 continue
             status = kp_status.get(owner)
-            if status is None:
+            primary_front = kp_fronts.get(owner)
+            if status is None or primary_front is None:
                 owner_row = self.conn.execute(
-                    "SELECT status FROM knowledge_point WHERE id = ?",
+                    "SELECT front_md, status FROM knowledge_point WHERE id = ?",
                     (owner,),
                 ).fetchone()
                 if owner_row is None:
                     continue
                 status = owner_row["status"]
+                primary_front = owner_row["front_md"]
                 kp_status[owner] = status
+                kp_fronts[owner] = primary_front
             current = merged_hits.get(owner)
             if current is None or score > current["score"]:
                 merged_hits[owner] = {
                     "score": score,
-                    "front_md": alias_row["front_md"],
+                    "primary_front": primary_front,
                     "alias": True,
+                    "alias_id": int(alias_row["id"]),
+                    "alias_front": alias_row["front_md"],
                     "archived": status == "archived",
                 }
 
-        best_middle: tuple[int, float, str] | None = None
+        best_middle: tuple[int, float, str, int | None, float | None, float | None] | None = None
         for kp_id, hit in sorted(
             merged_hits.items(), key=lambda item: item[1]["score"], reverse=True
         ):
             score = hit["score"]
-            source_front = hit["front_md"]
+            primary_front = hit["primary_front"]
+            alias_id = hit["alias_id"]
+            alias_front = hit["alias_front"]
+            sim_alias = score if hit["alias"] else None
             if hit["alias"]:
-                reason = (
-                    f"与已合并来源「{source_front[:60]}」相似度 {score:.2f}"
-                )
+                sim_primary = direct_scores.get(kp_id)
+                if sim_primary is None:
+                    # 污染别名场景下主卡往往进不了 Top-K，必须按 kp_id 主动现算
+                    primary_vec = read_card_vector(self.conn, kp_id, self.dim)
+                    if primary_vec is not None:
+                        sim_primary = _cosine(vector, primary_vec)
+                if is_alias_suspect(sim_primary, score):
+                    if not hit["archived"] and best_middle is None:
+                        suspect_reason = format_suspect_reason(
+                            alias_front or "", score, sim_primary or 0.0
+                        )
+                        best_middle = (
+                            kp_id,
+                            score,
+                            suspect_reason,
+                            alias_id,
+                            sim_primary,
+                            sim_alias,
+                        )
+                    continue
+                reason = f"与已合并来源「{(alias_front or '')[:60]}」相似度 {score:.2f}"
             else:
+                sim_primary = score
                 reason = f"相似度 {score:.2f}"
             if score >= self.high and self.client.configured:
                 try:
-                    same, ai_reason = _verify_same(self.client, front, source_front)
+                    # 始终把主卡正面喂给 LLM，避免脏别名误导复核
+                    same, ai_reason = _verify_same(self.client, front, primary_front)
                 except AIError as exc:
                     same, ai_reason = False, f"LLM 复核失败: {exc}"
                 if ai_reason:
@@ -500,16 +539,24 @@ class Merger:
                         group_id=group_id,
                         vector=vector,
                         dim=self.dim,
+                        sim_primary=sim_primary,
                     )
                     return "attached", kp_id
             # 归档卡只作静默去重锚点（精确匹配与高分 AI 自动挂靠），未挂靠时不进审核队列
             if hit["archived"]:
                 continue
             if best_middle is None:
-                best_middle = (kp_id, score, reason)
+                best_middle = (
+                    kp_id,
+                    score,
+                    reason,
+                    alias_id,
+                    sim_primary,
+                    sim_alias,
+                )
 
         if best_middle is not None:
-            left_kp_id, score, reason = best_middle
+            left_kp_id, score, reason, trigger_alias_id, sim_primary, sim_alias = best_middle
             try:
                 kp_id, created = self._create_kp(front, module_id, vector, group_id)
             except sqlite3.Error as exc:
@@ -519,9 +566,20 @@ class Merger:
                 return "attached", kp_id
             self.conn.execute(
                 "INSERT INTO dup_candidate"
-                "(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
-                "VALUES(?, ?, ?, ?, ?, ?)",
-                (left_kp_id, kp_id, mention_id, score, reason, utc_now()),
+                "(left_kp_id, right_kp_id, mention_id, score, reason, "
+                " trigger_alias_id, sim_primary, sim_alias, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    left_kp_id,
+                    kp_id,
+                    mention_id,
+                    score,
+                    reason,
+                    trigger_alias_id,
+                    sim_primary,
+                    sim_alias,
+                    utc_now(),
+                ),
             )
             return "candidate", kp_id
 

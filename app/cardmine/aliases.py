@@ -1,29 +1,20 @@
 """合并来源正面别名：记录、归属追踪、匹配与向量回填。"""
 
 import json
-import math
-import struct
-
 from .ai import AIError
+from .alias_quality import (
+    classify_alias_mode,
+    cosine as _cosine,
+    detect_vec_dim,
+    read_card_vector,
+    structural_signals,
+    unblob as _unblob,
+    blob as _blob,
+)
 from .db import utc_now
 from .importer.textfmt import normalize_front
 
 MAX_CHAIN = 32
-
-
-def _blob(vector: list[float]) -> bytes:
-    return struct.pack(f"{len(vector)}f", *vector)
-
-
-def _unblob(raw: bytes, dim: int) -> tuple[float, ...]:
-    return struct.unpack(f"{dim}f", raw)
-
-
-def _cosine(left, right) -> float:
-    norm = math.sqrt(math.sumprod(left, left) * math.sumprod(right, right))
-    if norm == 0:
-        return 0.0
-    return math.sumprod(left, right) / norm
 
 
 def _field(row, key: str, default=None):
@@ -108,14 +99,77 @@ def clear_stale_card_refs(conn, kp_id: int) -> None:
     )
 
 
+def restore_match_modes(conn, demoted_aliases: list[dict]) -> None:
+    """撤销合并时，把被顺带降级的存量别名恢复为变更前的原 match_mode。"""
+    for item in demoted_aliases:
+        alias_id = item.get("id")
+        prev_mode = item.get("prev_match_mode")
+        if alias_id is None or prev_mode not in ("full", "exact_only", "audit_only"):
+            continue
+        conn.execute(
+            "UPDATE kp_alias SET match_mode = ? WHERE id = ?",
+            (prev_mode, int(alias_id)),
+        )
+
+
+def save_demoted_aliases(conn, action_id: int, payload: dict, demoted: list[dict]) -> None:
+    """将顺带降级的旧别名写入 review_action 快照，确保撤销时可恢复原 match_mode。"""
+    if not demoted:
+        return
+    payload["demoted_aliases"] = demoted
+    conn.execute(
+        "UPDATE review_action SET payload = ? WHERE id = ?",
+        (json.dumps(payload, ensure_ascii=False), action_id),
+    )
+
+
+def _demote_inherited_aliases(
+    conn,
+    source_ids: set[int],
+    survivor_id: int,
+    survivor_front: str,
+    survivor_vec: tuple[float, ...] | list[float] | None,
+    dim: int | None,
+) -> list[dict]:
+    """合并时检查经由 kp_merge_edge 继承到存活卡的存量 full 别名并按需降级。"""
+    if not source_ids or survivor_vec is None or not dim:
+        return []
+    edges = _edge_map(conn)
+    rows = conn.execute(
+        "SELECT id, owner_kp_id, front_md, match_mode, embed_dim, embedding "
+        "FROM kp_alias WHERE match_mode = 'full' ORDER BY id"
+    ).fetchall()
+    stride = dim * 4
+    demoted: list[dict] = []
+    for row in rows:
+        owner = _resolve_with_edges(conn, edges, row["owner_kp_id"])
+        if owner not in source_ids:
+            continue
+        raw = row["embedding"]
+        if raw is None or row["embed_dim"] != dim or len(raw) != stride:
+            continue
+        sim_primary = _cosine(_unblob(raw, dim), survivor_vec)
+        new_mode = classify_alias_mode(row["front_md"], survivor_front, sim_primary)
+        if new_mode == row["match_mode"]:
+            continue
+        # 只改 match_mode，保留 embedding BLOB 便于后续调松阈值零成本恢复
+        conn.execute(
+            "UPDATE kp_alias SET match_mode = ? WHERE id = ?",
+            (new_mode, int(row["id"])),
+        )
+        demoted.append({"id": int(row["id"]), "prev_match_mode": row["match_mode"]})
+    return demoted
+
+
 def record_merge(
     conn,
     action_id: int,
     survivor_id: int,
     sources,
     resolved_owner_id: int | None = None,
-) -> None:
-    """把被合并卡片的正面写成别名，并记录来源卡 -> 存活卡的合并链。"""
+    dim: int | None = None,
+) -> list[dict]:
+    """把被合并卡片的正面写成别名，记录合并链，并降级不达标的继承别名。"""
     now = utc_now()
     target_id = (
         resolved_owner_id
@@ -123,11 +177,31 @@ def record_merge(
         else (resolve_owner(conn, survivor_id) or survivor_id)
     )
     owner = conn.execute(
-        "SELECT group_id, front_norm FROM knowledge_point WHERE id = ?",
+        "SELECT group_id, front_md, front_norm FROM knowledge_point WHERE id = ?",
         (target_id,),
     ).fetchone()
     group_id = owner["group_id"] if owner is not None else None
+    owner_front_md = owner["front_md"] if owner is not None else ""
     owner_front_norm = owner["front_norm"] if owner is not None else None
+    eff_dim = dim if dim is not None else detect_vec_dim(conn)
+    survivor_vec = (
+        read_card_vector(conn, target_id, eff_dim)
+        if owner is not None and eff_dim
+        else None
+    )
+    source_id_set = {
+        int(_field(source, "id"))
+        for source in sources
+        if int(_field(source, "id")) != survivor_id
+    }
+    # 必须在写入新合并边之前扫描，才能准确识别原本归属于 source_ids 的继承别名
+    demoted = (
+        _demote_inherited_aliases(
+            conn, source_id_set, target_id, owner_front_md, survivor_vec, eff_dim
+        )
+        if owner is not None
+        else []
+    )
     for source in sources:
         source_id = int(_field(source, "id"))
         if source_id == survivor_id:
@@ -149,6 +223,20 @@ def record_merge(
         front_norm = _field(source, "front_norm") or normalize_front(front_md)
         if not front_norm or front_norm == owner_front_norm:
             continue
+        signals = structural_signals(front_md, owner_front_md)
+        source_vec = (
+            read_card_vector(conn, source_id, eff_dim)
+            if survivor_vec is not None and eff_dim
+            else None
+        )
+        if signals["is_compound_expansion"]:
+            match_mode = "audit_only"
+        elif survivor_vec is not None and source_vec is not None:
+            sim_primary = _cosine(source_vec, survivor_vec)
+            match_mode = classify_alias_mode(front_md, owner_front_md, sim_primary)
+        else:
+            # 缺向量且无复合扩张信号时先保持 full，避免无向量路径被误降级，留待审计处理
+            match_mode = "full"
         module_id = _field(source, "module_id")
         existing = conn.execute(
             "SELECT id, owner_kp_id, front_md FROM kp_alias "
@@ -159,9 +247,18 @@ def record_merge(
             conn.execute(
                 "INSERT INTO kp_alias"
                 "(owner_kp_id, front_md, front_norm, module_id, group_id, "
-                " merge_action_id, created_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?)",
-                (survivor_id, front_md, front_norm, module_id, group_id, action_id, now),
+                " merge_action_id, match_mode, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    survivor_id,
+                    front_md,
+                    front_norm,
+                    module_id,
+                    group_id,
+                    action_id,
+                    match_mode,
+                    now,
+                ),
             )
         elif (
             resolved_owner_id is not None
@@ -172,16 +269,32 @@ def record_merge(
         elif existing["front_md"] != front_md:
             conn.execute(
                 "UPDATE kp_alias SET owner_kp_id = ?, front_md = ?, module_id = ?, "
-                "group_id = ?, merge_action_id = ?, embedding = NULL, embed_dim = NULL "
-                "WHERE id = ?",
-                (survivor_id, front_md, module_id, group_id, action_id, existing["id"]),
+                "group_id = ?, merge_action_id = ?, match_mode = ?, "
+                "embedding = NULL, embed_dim = NULL WHERE id = ?",
+                (
+                    survivor_id,
+                    front_md,
+                    module_id,
+                    group_id,
+                    action_id,
+                    match_mode,
+                    existing["id"],
+                ),
             )
         else:
             conn.execute(
                 "UPDATE kp_alias SET owner_kp_id = ?, module_id = ?, group_id = ?, "
-                "merge_action_id = ? WHERE id = ?",
-                (survivor_id, module_id, group_id, action_id, existing["id"]),
+                "merge_action_id = ?, match_mode = ? WHERE id = ?",
+                (
+                    survivor_id,
+                    module_id,
+                    group_id,
+                    action_id,
+                    match_mode,
+                    existing["id"],
+                ),
             )
+    return demoted
 
 
 def record_auto_alias(
@@ -192,54 +305,80 @@ def record_auto_alias(
     group_id: int | None = None,
     vector: list[float] | None = None,
     dim: int | None = None,
-) -> None:
-    """将切题时经 AI 复核自动挂靠的问法沉淀为别名，避免后续同问法重复调用 LLM。"""
+    sim_primary: float | None = None,
+) -> bool:
+    """将切题时经 AI 复核自动挂靠的问法沉淀为别名；复合扩张直接跳过不写。"""
     text = (front_md or "").strip()
     if not text:
-        return
+        return False
     front_norm = normalize_front(text)
     if not front_norm:
-        return
+        return False
     owner = conn.execute(
-        "SELECT front_norm FROM knowledge_point WHERE id = ?", (owner_kp_id,)
+        "SELECT front_md, front_norm FROM knowledge_point WHERE id = ?",
+        (owner_kp_id,),
     ).fetchone()
     if owner is None or front_norm == owner["front_norm"]:
-        return
-
-    blob = _blob(vector) if vector and dim and len(vector) == dim else None
-    embed_dim = dim if blob is not None else None
+        return False
 
     existing = conn.execute(
         "SELECT id, owner_kp_id FROM kp_alias WHERE front_norm = ? AND group_id IS ?",
         (front_norm, group_id),
     ).fetchone()
     if existing is not None:
+        # 撞到已存在的存活别名（含 audit_only / exact_only）直接跳过，不激活、不覆盖
         if resolve_owner(conn, existing["owner_kp_id"]) is not None:
-            return
+            return False
+
+    if sim_primary is None and vector and dim and len(vector) == dim:
+        primary_vec = read_card_vector(conn, owner_kp_id, dim)
+        if primary_vec is not None:
+            sim_primary = _cosine(vector, primary_vec)
+
+    match_mode = classify_alias_mode(text, owner["front_md"], sim_primary)
+    if match_mode == "audit_only":
+        # 复合扩张问法不写入自动别名，仅挂 mention
+        return False
+
+    blob = _blob(vector) if vector and dim and len(vector) == dim else None
+    embed_dim = dim if blob is not None else None
+
+    if existing is not None:
         conn.execute(
             "UPDATE kp_alias SET owner_kp_id = ?, front_md = ?, module_id = ?, "
-            "group_id = ?, merge_action_id = NULL, embed_dim = ?, embedding = ? "
-            "WHERE id = ?",
-            (owner_kp_id, text, module_id, group_id, embed_dim, blob, existing["id"]),
+            "group_id = ?, merge_action_id = NULL, match_mode = ?, "
+            "embed_dim = ?, embedding = ? WHERE id = ?",
+            (
+                owner_kp_id,
+                text,
+                module_id,
+                group_id,
+                match_mode,
+                embed_dim,
+                blob,
+                existing["id"],
+            ),
         )
-        return
+        return True
 
     conn.execute(
         "INSERT INTO kp_alias"
         "(owner_kp_id, front_md, front_norm, module_id, group_id, "
-        " merge_action_id, embed_dim, embedding, created_at) "
-        "VALUES(?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+        " merge_action_id, match_mode, embed_dim, embedding, created_at) "
+        "VALUES(?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)",
         (
             owner_kp_id,
             text,
             front_norm,
             module_id,
             group_id,
+            match_mode,
             embed_dim,
             blob,
             utc_now(),
         ),
     )
+    return True
 
 
 def remove_merge(conn, action_id: int) -> None:
@@ -252,7 +391,9 @@ def find_exact(
     conn, front_norm: str, group_id: int | None = None
 ) -> tuple[object, int] | None:
     row = conn.execute(
-        "SELECT * FROM kp_alias WHERE front_norm = ? AND group_id IS ?",
+        "SELECT * FROM kp_alias "
+        "WHERE front_norm = ? AND group_id IS ? "
+        "AND match_mode IN ('full', 'exact_only')",
         (front_norm, group_id),
     ).fetchone()
     if row is None:
@@ -264,9 +405,10 @@ def find_exact(
 
 
 def search(conn, vector: list[float], dim: int, k: int = 30) -> list[tuple[object, float]]:
-    """别名向量数量通常远小于卡片数，直接线性计算余弦相似度。"""
+    """别名向量数量通常远小于卡片数，直接线性计算余弦相似度（仅 full 参与）。"""
     rows = conn.execute(
-        "SELECT * FROM kp_alias WHERE embed_dim = ? AND embedding IS NOT NULL",
+        "SELECT * FROM kp_alias "
+        "WHERE match_mode = 'full' AND embed_dim = ? AND embedding IS NOT NULL",
         (dim,),
     ).fetchall()
     scored = [
@@ -278,7 +420,8 @@ def search(conn, vector: list[float], dim: int, k: int = 30) -> list[tuple[objec
 
 def load_all(conn, dim: int) -> list[dict]:
     rows = conn.execute(
-        "SELECT * FROM kp_alias WHERE embed_dim = ? AND embedding IS NOT NULL",
+        "SELECT * FROM kp_alias "
+        "WHERE match_mode = 'full' AND embed_dim = ? AND embedding IS NOT NULL",
         (dim,),
     ).fetchall()
     items: list[dict] = []
@@ -292,7 +435,8 @@ def load_all(conn, dim: int) -> list[dict]:
 def load_blobs(conn, dim: int) -> list[dict]:
     rows = conn.execute(
         "SELECT id, owner_kp_id, front_md, group_id, embedding "
-        "FROM kp_alias WHERE embed_dim = ? AND embedding IS NOT NULL",
+        "FROM kp_alias "
+        "WHERE match_mode = 'full' AND embed_dim = ? AND embedding IS NOT NULL",
         (dim,),
     ).fetchall()
     return [dict(row) for row in rows]
@@ -307,7 +451,8 @@ def backfill_embeddings(conn, client, dim: int, batch: int = 64) -> int:
     total = 0
     while True:
         rows = conn.execute(
-            "SELECT id, front_md FROM kp_alias WHERE embedding IS NULL LIMIT ?",
+            "SELECT id, front_md FROM kp_alias "
+            "WHERE match_mode = 'full' AND embedding IS NULL LIMIT ?",
             (batch,),
         ).fetchall()
         if not rows:
@@ -333,8 +478,8 @@ def backfill_embeddings(conn, client, dim: int, batch: int = 64) -> int:
 
 def list_for_survivor(conn, survivor_id: int) -> list[dict]:
     rows = conn.execute(
-        "SELECT a.id, a.owner_kp_id, a.front_md, a.merge_action_id, a.created_at, "
-        "m.path AS module_path "
+        "SELECT a.id, a.owner_kp_id, a.front_md, a.match_mode, "
+        "a.merge_action_id, a.created_at, m.path AS module_path "
         "FROM kp_alias a LEFT JOIN module m ON m.id = a.module_id "
         "ORDER BY a.id"
     ).fetchall()
@@ -352,6 +497,7 @@ def list_for_survivor(conn, survivor_id: int) -> list[dict]:
             {
                 "id": row["id"],
                 "front_md": row["front_md"],
+                "match_mode": row["match_mode"],
                 "module_path": row["module_path"],
                 "merge_action_id": row["merge_action_id"],
                 "created_at": row["created_at"],

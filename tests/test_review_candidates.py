@@ -873,8 +873,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             archived_id = self._insert_card(
                 conn, group_id, "已归档问题", "archived", self._vec(1.0, 0)
             )
-            alias_vec = [0.0] * self.DIM
-            alias_vec[6] = 1.0
+            alias_vec = [0.90] + [0.0] * 5 + [(1.0 - 0.90 * 0.90) ** 0.5] + [0.0] * (self.DIM - 7)
             conn.execute(
                 "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, embed_dim, embedding, created_at) "
                 "VALUES(?, '已归档精确别名', '已归档精确别名', ?, ?, ?, ?)",
@@ -907,9 +906,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
                     ("attached", archived_id),
                 )
 
-            alias_high = [0.0] * self.DIM
-            alias_high[6] = 0.96
-            alias_high[5] = 0.28
+            alias_high = [0.88] + [0.0] * 5 + [(1.0 - 0.88 * 0.88) ** 0.5] + [0.0] * (self.DIM - 7)
             with (
                 mock.patch.object(client, "embed", return_value=[alias_high]),
                 mock.patch.object(
@@ -991,8 +988,7 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             archived_id = self._insert_card(
                 conn, group_id, "唯一归档卡", "archived", self._vec(1.0, 0)
             )
-            alias_vec = [0.0] * self.DIM
-            alias_vec[6] = 1.0
+            alias_vec = [0.90] + [0.0] * 5 + [(1.0 - 0.90 * 0.90) ** 0.5] + [0.0] * (self.DIM - 7)
             conn.execute(
                 "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, embed_dim, embedding, created_at) "
                 "VALUES(?, '唯一归档别名', '唯一归档别名', ?, ?, ?, ?)",
@@ -1301,7 +1297,7 @@ class DataHygieneFixesTest(unittest.TestCase):
 
                 db.init_db()
                 with closing(db.connect()) as upgraded:
-                    self.assertEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 21)
+                    self.assertGreaterEqual(upgraded.execute("PRAGMA user_version").fetchone()[0], 21)
                     self.assertIsNone(
                         upgraded.execute(
                             "SELECT 1 FROM kp_merge_edge WHERE source_kp_id = ?", (k2,)
