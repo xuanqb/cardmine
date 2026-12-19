@@ -78,4 +78,11 @@ log "当前状态"
 
 printf '%s\n' "$REV" >"$DEPLOY_REV_FILE"
 
+log "清理悬空镜像与过期构建缓存"
+docker image prune -f || log "警告：清理悬空镜像失败，不影响已完成的部署"
+if docker builder prune --help >/dev/null 2>&1; then
+  docker builder prune -f --filter until=168h \
+    || log "警告：清理构建缓存失败，不影响已完成的部署"
+fi
+
 log "完成"
