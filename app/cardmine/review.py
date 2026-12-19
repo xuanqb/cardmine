@@ -56,13 +56,13 @@ def _move_mentions(conn, source_ids: list[int], survivor_id: int) -> None:
     """把来源卡的提及迁到存活卡。
 
     拆分后同一句话可能已同时挂在存活卡上，直接 UPDATE 会撞
-    mention(post_id, raw_text, kp_id) 唯一约束，先删掉迁移后会重复的行。
+    mention(post_id, unit_no, raw_text, kp_id) 唯一约束，先删掉迁移后会重复的行。
     """
     placeholders = ",".join("?" * len(source_ids))
     conn.execute(
         f"DELETE FROM mention WHERE kp_id IN ({placeholders}) AND EXISTS ("
-        " SELECT 1 FROM mention AS dup WHERE dup.kp_id = ?"
-        " AND dup.post_id = mention.post_id AND dup.raw_text = mention.raw_text)",
+        " SELECT 1 FROM mention AS dup WHERE dup.kp_id = ? AND dup.post_id = mention.post_id"
+        " AND dup.unit_no = mention.unit_no AND dup.raw_text = mention.raw_text)",
         (*source_ids, survivor_id),
     )
     conn.execute(

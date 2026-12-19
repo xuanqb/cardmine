@@ -287,6 +287,27 @@ class TestSyncWorkflow(unittest.TestCase):
 
             self.assertEqual(list(out_dir.iterdir()), [])
 
+    def test_run_ssh_stream_terminates_writer_on_consumer_error(self) -> None:
+        cmd = [
+            sys.executable,
+            "-c",
+            (
+                "import sys\n"
+                "chunk = b'x' * 65536\n"
+                "while True:\n"
+                "    sys.stdout.buffer.write(chunk)\n"
+                "    sys.stdout.buffer.flush()\n"
+            ),
+        ]
+
+        def failing_consumer(stdout):
+            stdout.read(1024)
+            raise ValueError("模拟归档路径非法")
+
+        with self.assertRaises(RuntimeError) as ctx:
+            sync_prod_db._run_ssh_stream(cmd, failing_consumer, "媒体同步")
+        self.assertIn("模拟归档路径非法", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

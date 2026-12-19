@@ -404,6 +404,7 @@ def _store_mentions(
     items: list[dict] = []
     seq_by_raw: dict[tuple[int, str], int] = {}
     new_kps_by_seq: dict[tuple[int, str], set[int]] = {}
+    failed_by_seq: dict[tuple[int, str], int] = {}
     next_seq = 1
     for item in mentions:
         unit_no = int(item.get("unit_no") or 0)
@@ -416,55 +417,62 @@ def _store_mentions(
         module_id = (
             ensure_module(conn, item["module"], "ai", group) if item["module"] else None
         )
-        # 若此前同一 raw_text 有失败遗留的 kp_id IS NULL 行，复用它避免撞唯一索引
-        existing_unattached = conn.execute(
-            "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? "
-            "AND raw_text = ? AND kp_id IS NULL",
-            (post_id, unit_no, raw_text),
-        ).fetchone()
-        if existing_unattached is not None:
-            mention_id = int(existing_unattached["id"])
+        # 本轮若已有同 raw_text 的原子问句失败占用了 kp_id IS NULL 唯一槽位，
+        # 保留该失败行不覆盖/不删除；后续成功的原子问句直接新建带 kp_id 的行。
+        failed_mention_id = failed_by_seq.get(seq_key)
+        using_failed_slot = failed_mention_id is not None
+        if using_failed_slot:
+            mention_id = failed_mention_id
         else:
-            cursor = conn.execute(
-                "INSERT INTO mention"
-                "(post_id, unit_no, seq, raw_text, context_md, status, created_at) "
-                "VALUES(?, ?, ?, ?, ?, 'pending', ?)",
-                (
-                    post_id,
-                    unit_no,
-                    seq,
-                    raw_text,
-                    item.get("context"),
-                    utc_now(),
-                ),
-            )
-            mention_id = int(cursor.lastrowid)
+            existing_unattached = conn.execute(
+                "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? AND raw_text = ? AND kp_id IS NULL",
+                (post_id, unit_no, raw_text),
+            ).fetchone()
+            if existing_unattached is not None:
+                mention_id = int(existing_unattached["id"])
+            else:
+                cursor = conn.execute(
+                    "INSERT INTO mention(post_id, unit_no, seq, raw_text, context_md, status, created_at) "
+                    "VALUES(?, ?, ?, ?, ?, 'pending', ?)",
+                    (post_id, unit_no, seq, raw_text, item.get("context"), utc_now()),
+                )
+                mention_id = int(cursor.lastrowid)
         # 同一原话本轮刚新建的兄弟原子卡跳过向量互撞；命中既有老卡的 attached 不排除，
         # 避免漏掉「后续原子卡 vs 老胖卡」的包含检测。精确匹配仍保持生效以便自然去重。
         action, kp_id = merger.resolve(
-            item["question"],
-            module_id,
-            mention_id,
-            group_id,
+            item["question"], module_id, mention_id, group_id,
             exclude_kp_ids=new_kps_by_seq.get(seq_key, ()),
         )
         if action in ("created", "candidate") and kp_id is not None:
             new_kps_by_seq.setdefault(seq_key, set()).add(int(kp_id))
         if kp_id is not None:
             dup_link = conn.execute(
-                "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? "
-                "AND raw_text = ? AND kp_id = ? AND id != ?",
+                "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? AND raw_text = ? AND kp_id = ? AND id != ?",
                 (post_id, unit_no, raw_text, kp_id, mention_id),
             ).fetchone()
             if dup_link is not None:
-                # 同一原话拆出的多条原子问句最终命中同一张卡：自然去重
-                conn.execute("DELETE FROM mention WHERE id = ?", (mention_id,))
+                if not using_failed_slot:
+                    conn.execute("DELETE FROM mention WHERE id = ?", (mention_id,))
                 continue
+        elif not using_failed_slot:
+            failed_by_seq[seq_key] = mention_id
         status = "pending" if action in ("candidate", "failed") else "attached"
-        conn.execute(
-            "UPDATE mention SET kp_id = ?, status = ? WHERE id = ?",
-            (kp_id, status, mention_id),
-        )
+        if using_failed_slot and kp_id is not None:
+            cursor = conn.execute(
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, context_md, kp_id, status, created_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (post_id, unit_no, seq, raw_text, item.get("context"), kp_id, status, utc_now()),
+            )
+            if action == "candidate":
+                conn.execute(
+                    "UPDATE dup_candidate SET mention_id = ? WHERE mention_id = ? AND right_kp_id = ?",
+                    (int(cursor.lastrowid), failed_mention_id, kp_id),
+                )
+        elif not using_failed_slot:
+            conn.execute(
+                "UPDATE mention SET kp_id = ?, status = ? WHERE id = ?",
+                (kp_id, status, mention_id),
+            )
         report.mentions += 1
         if action == "attached":
             report.attached += 1

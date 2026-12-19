@@ -27,7 +27,7 @@ import time
 import urllib.parse
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from subprocess import PIPE, Popen
+from subprocess import PIPE, Popen, TimeoutExpired
 from typing import Any, Mapping
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -257,18 +257,32 @@ def _run_ssh_stream(command: list[str], consumer, label: str) -> Any:
     try:
         assert process.stdout is not None
         result = consumer(process.stdout)
-    except Exception as exc:  # noqa: BLE001 - 等待子进程后再统一抛错
+    except Exception as exc:  # noqa: BLE001 - 清理管道与子进程后再统一抛错
         stream_error = exc
+        if process.stdout is not None and not process.stdout.closed:
+            process.stdout.close()
+        if process.poll() is None:
+            process.terminate()
+    finally:
+        if process.stdout is not None and not process.stdout.closed:
+            process.stdout.close()
 
-    returncode = process.wait()
+    try:
+        returncode = process.wait(timeout=5 if stream_error is not None else None)
+    except TimeoutExpired:
+        process.kill()
+        returncode = process.wait()
     stderr_thread.join(timeout=5)
+    if process.stderr is not None and not process.stderr.closed and not stderr_thread.is_alive():
+        process.stderr.close()
     stderr_text = b"".join(stderr_chunks).decode("utf-8", "replace").strip()
 
+    if stream_error is not None:
+        detail = f"（stderr: {stderr_text}）" if stderr_text else ""
+        raise RuntimeError(f"{label}流读取失败: {stream_error}{detail}") from stream_error
     if returncode != 0:
         detail = stderr_text or "无错误输出"
         raise RuntimeError(f"远程{label}失败（ssh/docker 退出码 {returncode}）: {detail}")
-    if stream_error is not None:
-        raise RuntimeError(f"{label}流读取失败: {stream_error}") from stream_error
     return result
 
 

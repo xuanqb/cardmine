@@ -460,6 +460,134 @@ class AlignAndRelationsIntegrationTest(unittest.TestCase):
             self.assertEqual(client.chat_calls, 0)
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 0)
 
+    def test_store_mentions_preserves_failed_row_when_sibling_succeeds(self):
+        with closing(db.connect()) as conn, conn:
+            group = conn.execute("SELECT * FROM module WHERE id = ?", (self.gid,)).fetchone()
+            raw = "什么是 AQS 以及它的加锁流程？"
+            q_fail = "AQS 是什么？"
+            q_ok = "AQS 的加锁流程是怎样的？"
+            q_cand = "AQS 的解锁流程是怎样的？"
+            left_id = self._insert_card(conn, "AQS 核心流程？")
+            cand_kp_id = self._insert_card(conn, q_cand)
+            call_count = 0
+
+            class _SeqMerger:
+                def resolve(self, front, module_id, mention_id, group_id, exclude_kp_ids=()):
+                    nonlocal call_count
+                    call_count += 1
+                    if front == q_fail:
+                        return "failed", None
+                    if front == q_cand:
+                        conn.execute(
+                            "INSERT INTO dup_candidate(left_kp_id, right_kp_id, mention_id, score, reason, created_at) "
+                            "VALUES(?, ?, ?, 0.90, 'test', ?)",
+                            (left_id, cand_kp_id, mention_id, TS),
+                        )
+                        return "candidate", cand_kp_id
+                    created_id = conn.execute(
+                        "INSERT INTO knowledge_point(front_md, back_md, front_norm, group_id, status, origin, created_at, updated_at) "
+                        "VALUES(?, '', ?, ?, 'draft', 'crawl', ?, ?)",
+                        (front, normalize_front(front), group_id, TS, TS),
+                    ).lastrowid
+                    return "created", created_id
+
+            report = FetchReport()
+            _store_mentions(
+                conn,
+                _SeqMerger(),
+                self.post_id,
+                group,
+                self.gid,
+                [
+                    {"unit_no": 0, "raw_question": raw, "question": q_fail, "module": None, "context": None},
+                    {"unit_no": 0, "raw_question": raw, "question": q_ok, "module": None, "context": None},
+                    {"unit_no": 0, "raw_question": raw, "question": q_cand, "module": None, "context": None},
+                ],
+                report,
+            )
+            rows = conn.execute(
+                "SELECT id, kp_id, status FROM mention WHERE post_id = ? ORDER BY id",
+                (self.post_id,),
+            ).fetchall()
+            self.assertEqual(len(rows), 3)
+            self.assertIsNone(rows[0]["kp_id"])
+            self.assertEqual(rows[0]["status"], "pending")
+            self.assertIsNotNone(rows[1]["kp_id"])
+            self.assertEqual(rows[1]["status"], "attached")
+            self.assertEqual(rows[2]["kp_id"], cand_kp_id)
+            self.assertEqual(rows[2]["status"], "pending")
+            cand_mid = conn.execute(
+                "SELECT mention_id FROM dup_candidate WHERE right_kp_id = ?",
+                (cand_kp_id,),
+            ).fetchone()[0]
+            self.assertEqual(cand_mid, rows[2]["id"])
+
+    def test_relation_undo_restores_other_candidates_and_blocks_cross_group_absorb(self):
+        with closing(db.connect()) as conn, conn:
+            left_id = self._insert_card(conn, "左卡主问题")
+            other_id = self._insert_card(conn, "第三张卡")
+            right_id = self._insert_card(conn, "右卡复合问题")
+            cross_id = self._insert_card(conn, "跨组卡", group_id=self.other_gid)
+            c1 = conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, relation, matched_kp_ids_json, created_at) "
+                "VALUES(?, ?, 0.92, 'new_contains_existing', ?, ?)",
+                (left_id, right_id, f"[{left_id}]", TS),
+            ).lastrowid
+            c2 = conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, created_at) "
+                "VALUES(?, ?, 0.88, ?)",
+                (other_id, right_id, TS),
+            ).lastrowid
+            c_cross = conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, relation, created_at) "
+                "VALUES(?, ?, 0.90, 'existing_contains_new', ?)",
+                (cross_id, right_id, TS),
+            ).lastrowid
+
+        with self.assertRaises(review.ReviewError) as ctx:
+            review_relations.absorb_exact_only(c_cross)
+        self.assertIn("跨组", str(ctx.exception))
+
+        res = review_relations.attach_and_split(c1, ["差集新问题？"])
+        with closing(db.connect()) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (c2,)).fetchone())
+        review.undo_action(res["action_id"])
+        with closing(db.connect()) as conn:
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (c2,)).fetchone())
+            self.assertEqual(conn.execute("SELECT status FROM dup_candidate WHERE id = ?", (c1,)).fetchone()[0], "pending")
+
+        res2 = review_relations.absorb_exact_only(c2)
+        with closing(db.connect()) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (c1,)).fetchone())
+        review.undo_action(res2["action_id"])
+        with closing(db.connect()) as conn:
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (c1,)).fetchone())
+            self.assertEqual(conn.execute("SELECT status FROM dup_candidate WHERE id = ?", (c2,)).fetchone()[0], "pending")
+
+    def test_move_mentions_preserves_distinct_unit_no_with_same_raw_text(self):
+        with closing(db.connect()) as conn, conn:
+            survivor = self._insert_card(conn, "存活卡")
+            source = self._insert_card(conn, "被合并卡")
+            conn.execute(
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 1, 1, '同一原话', ?, 'attached', ?)",
+                (self.post_id, survivor, TS),
+            )
+            conn.execute(
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 2, 1, '同一原话', ?, 'attached', ?)",
+                (self.post_id, source, TS),
+            )
+            review._move_mentions(conn, [source], survivor)
+            units = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT unit_no FROM mention WHERE kp_id = ? ORDER BY unit_no",
+                    (survivor,),
+                ).fetchall()
+            ]
+            self.assertEqual(units, [1, 2])
+
 
 if __name__ == "__main__":
     unittest.main()

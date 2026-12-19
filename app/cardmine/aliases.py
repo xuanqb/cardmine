@@ -243,7 +243,7 @@ def record_merge(
             match_mode = "full"
         module_id = _field(source, "module_id")
         existing = conn.execute(
-            "SELECT id, owner_kp_id, front_md FROM kp_alias "
+            "SELECT id, owner_kp_id, front_md, match_mode FROM kp_alias "
             "WHERE front_norm = ? AND group_id IS ?",
             (front_norm, group_id),
         ).fetchone()
@@ -264,11 +264,8 @@ def record_merge(
                     now,
                 ),
             )
-        elif (
-            resolved_owner_id is not None
-            and resolve_owner(conn, existing["owner_kp_id"]) == target_id
-            and existing["front_md"] == front_md
-        ):
+        elif resolve_owner(conn, existing["owner_kp_id"]) is not None:
+            # 撞到已存在的存活别名：不覆盖 merge_action_id（避免撤销误删），也不重新激活已停用/降级别名
             continue
         elif existing["front_md"] != front_md:
             conn.execute(

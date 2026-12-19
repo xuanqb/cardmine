@@ -477,6 +477,35 @@ class AliasQualityIntegrationTest(unittest.TestCase):
             self.assertEqual(row["match_mode"], "audit_only")
             self.assertIsNotNone(row["embedding"])
 
+    def test_record_merge_does_not_reactivate_or_steal_existing_live_alias(self):
+        with closing(db.connect()) as conn, conn:
+            survivor_id = self._insert_card(conn, "主卡问题", _unit_vec(1.0, 0.0))
+            source_id = self._insert_card(conn, "已有停用别名问法", _unit_vec(0.99, 0.141))
+            other_live_id = self._insert_card(conn, "另一存活卡", _unit_vec(0.0, 1.0))
+            alias_id = conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, match_mode, merge_action_id, created_at) "
+                "VALUES(?, '已有停用别名问法', '已有停用别名问法', ?, 'audit_only', NULL, ?)",
+                (other_live_id, self.gid, TS),
+            ).lastrowid
+
+        result = review.merge_cards(survivor_id, [source_id])
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT owner_kp_id, match_mode, merge_action_id FROM kp_alias WHERE id = ?",
+                (alias_id,),
+            ).fetchone()
+            self.assertEqual(row["owner_kp_id"], other_live_id)
+            self.assertEqual(row["match_mode"], "audit_only")
+            self.assertIsNone(row["merge_action_id"])
+
+        review.undo_action(result["action_id"])
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT match_mode FROM kp_alias WHERE id = ?", (alias_id,)
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row["match_mode"], "audit_only")
+
 
 if __name__ == "__main__":
     unittest.main()

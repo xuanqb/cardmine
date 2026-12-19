@@ -128,10 +128,38 @@ def attach_and_split(
 
             can_delete_right = not (right["back_md"] or "").strip()
             syncs = _snapshot(conn, "anki_sync", "WHERE kp_id = ?", (right_id,))
+            related_aliases = (
+                _snapshot(conn, "kp_alias", "WHERE owner_kp_id = ?", (right_id,))
+                if can_delete_right
+                else []
+            )
+            merge_edges = (
+                _snapshot(
+                    conn,
+                    "kp_merge_edge",
+                    "WHERE source_kp_id = ? OR survivor_kp_id = ?",
+                    (right_id, right_id),
+                )
+                if can_delete_right
+                else []
+            )
+            other_candidates = (
+                _snapshot(
+                    conn,
+                    "dup_candidate",
+                    "WHERE (left_kp_id = ? OR right_kp_id = ?) AND id != ?",
+                    (right_id, right_id, candidate_id),
+                )
+                if can_delete_right
+                else []
+            )
             payload = {
                 "action": "attach_and_split",
                 "candidate": dict(candidate),
                 "kps": [dict(right)],
+                "aliases": related_aliases,
+                "merge_edges": merge_edges,
+                "candidates": other_candidates,
                 "mentions": mentions,
                 "syncs": syncs,
                 "created_ids": created_ids,
@@ -250,6 +278,8 @@ def absorb_exact_only(candidate_id: int) -> dict:
             ).fetchone()
             if left is None or right is None:
                 raise ReviewError("候选关联的卡片已不存在", 409)
+            if left["group_id"] != right["group_id"]:
+                raise ReviewError("不能跨组吸收卡片")
             if (right["back_md"] or "").strip():
                 raise ReviewError("右侧新卡已有背面内容，请改用合并或手动处理", 409)
             pushed = conn.execute(
@@ -261,6 +291,21 @@ def absorb_exact_only(candidate_id: int) -> dict:
 
             mentions = _snapshot(conn, "mention", "WHERE kp_id = ?", (right_id,))
             syncs = _snapshot(conn, "anki_sync", "WHERE kp_id = ?", (right_id,))
+            related_aliases = _snapshot(
+                conn, "kp_alias", "WHERE owner_kp_id = ?", (right_id,)
+            )
+            merge_edges = _snapshot(
+                conn,
+                "kp_merge_edge",
+                "WHERE source_kp_id = ? OR survivor_kp_id = ?",
+                (right_id, right_id),
+            )
+            other_candidates = _snapshot(
+                conn,
+                "dup_candidate",
+                "WHERE (left_kp_id = ? OR right_kp_id = ?) AND id != ?",
+                (right_id, right_id, candidate_id),
+            )
             now = utc_now()
             _move_mentions(conn, [right_id], left_id)
 
@@ -294,6 +339,9 @@ def absorb_exact_only(candidate_id: int) -> dict:
                 "action": "absorb_exact_only",
                 "candidate": dict(candidate),
                 "kps": [dict(right)],
+                "aliases": related_aliases,
+                "merge_edges": merge_edges,
+                "candidates": other_candidates,
                 "mentions": mentions,
                 "syncs": syncs,
                 "absorbed_alias_id": inserted_alias_id,
