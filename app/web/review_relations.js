@@ -1,4 +1,4 @@
-/* 审核页关系标签与专项动作（拆出并关联 / 停用旧别名）。 */
+/* 审核页关系标签、轻提示与统一动作（合并 / 保持独立 / 忽略 + 停用旧别名）。 */
 (function attachReviewRelations() {
   const RELATION_META = {
     equivalent: { label: "等价确认", className: "candidate-tag ai" },
@@ -130,82 +130,31 @@
   }
 
   function renderRelationHint(item) {
-    if (effectiveRelation(item) !== "existing_contains_new") return null;
+    const rel = effectiveRelation(item);
+    if (rel === "new_contains_existing") {
+      const hint = document.createElement("p");
+      hint.className = "candidate-anchor-note";
+      hint.append("提示：AI 认为新卡可能包含多考点，可直接合并，或 ");
+      const link = document.createElement("a");
+      link.href = `/cards/${item.right_kp_id}`;
+      link.textContent = "去右卡拆卡";
+      hint.append(link, "。");
+      return hint;
+    }
+    if (rel !== "existing_contains_new") return null;
     const hint = document.createElement("p");
     hint.className = "candidate-anchor-note";
     if (item.left_has_anki) {
       hint.textContent =
-        "左侧旧卡已推送 Anki，暂不可拆卡；如确定并入出现次数，可直接点「合并」。";
+        "提示：左侧旧卡已推送 Anki，暂不可拆卡；如确定并入出现次数，可直接点「合并」。";
       return hint;
     }
-    hint.append("左侧旧卡尚未推送 Anki，建议先 ");
+    hint.append("提示：左侧旧卡尚未推送 Anki，建议先 ");
     const link = document.createElement("a");
     link.href = `/cards/${item.left_kp_id}`;
     link.textContent = "去左卡拆卡";
     hint.append(link, "；也可直接合并。");
     return hint;
-  }
-
-  function renderRelationPanel(item, callbacks) {
-    const rel = effectiveRelation(item);
-    if (rel === "new_contains_existing") {
-      const wrap = document.createElement("div");
-      wrap.className = "relation-panel";
-
-      const label = document.createElement("p");
-      label.className = "relation-panel-label";
-      const targetCount = (item.matched_kp_ids || []).length || 1;
-      label.textContent = `已有 ${targetCount} 张卡覆盖了部分内容；下面每行是还要新建的题（可修改或留空）：`;
-
-      const textarea = document.createElement("textarea");
-      textarea.className = "relation-residuals";
-      textarea.rows = Math.max(2, (item.residual_questions || []).length || 2);
-      textarea.value = (item.residual_questions || []).join("\n");
-
-      const actions = document.createElement("div");
-      actions.className = "candidate-actions";
-
-      const primary = document.createElement("button");
-      primary.type = "button";
-      primary.textContent = "拆出并关联";
-      primary.addEventListener("click", () => {
-        const residuals = textarea.value
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean);
-        callbacks.runAction(
-          item.id,
-          `/api/dup-candidates/${item.id}/attach-split`,
-          {
-            residual_questions: residuals,
-            target_kp_ids: item.matched_kp_ids || [item.left_kp_id],
-          },
-          "已拆出并关联",
-        );
-      });
-
-      const keep = document.createElement("button");
-      keep.type = "button";
-      keep.className = "ghost";
-      keep.textContent = "保持独立";
-      keep.addEventListener("click", () =>
-        callbacks.resolveOne(item.id, "keep"),
-      );
-
-      const ignore = document.createElement("button");
-      ignore.type = "button";
-      ignore.className = "ghost";
-      ignore.textContent = "忽略";
-      ignore.addEventListener("click", () =>
-        callbacks.resolveOne(item.id, "ignore"),
-      );
-
-      actions.append(primary, keep, ignore);
-      wrap.append(label, textarea, actions);
-      return wrap;
-    }
-
-    return null;
   }
 
   window.cmReviewRelations = {
@@ -268,6 +217,5 @@
     renderRelationHint,
     renderDemoteCheckbox,
     renderDefaultActions,
-    renderRelationPanel,
   };
 })();

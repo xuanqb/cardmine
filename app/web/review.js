@@ -304,19 +304,14 @@ function renderCandidate(item) {
   if (anchorNote) card.append(anchorNote);
   if (item.status === "pending") {
     const callbacks = { resolveOne, runAction: runRelationAction };
-    const relPanel = relUI.renderRelationPanel(item, callbacks);
-    if (relPanel) {
-      card.append(relPanel);
-    } else {
-      const relHint = relUI.renderRelationHint(item);
-      if (relHint) card.append(relHint);
-      card.append(keepSideControl(item, leftPane, rightPane));
-      if ((item.left_back || "").trim() && (item.right_back || "").trim())
-        card.append(backModeControl(item));
-      const demoteToggle = relUI.renderDemoteCheckbox(item);
-      if (demoteToggle) card.append(demoteToggle);
-      card.append(relUI.renderDefaultActions(item, callbacks));
-    }
+    const relHint = relUI.renderRelationHint(item);
+    if (relHint) card.append(relHint);
+    card.append(keepSideControl(item, leftPane, rightPane));
+    if ((item.left_back || "").trim() && (item.right_back || "").trim())
+      card.append(backModeControl(item));
+    const demoteToggle = relUI.renderDemoteCheckbox(item);
+    if (demoteToggle) card.append(demoteToggle);
+    card.append(relUI.renderDefaultActions(item, callbacks));
   }
   return card;
 }

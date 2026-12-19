@@ -5079,60 +5079,11 @@ button.mention-locate {
   }
 }
 
-/* 审核页关系面板与主卡锚定提示 */
+/* 审核页主卡锚定与关系提示 */
 .candidate-anchor-note {
   margin: 6px 0 0;
   color: var(--warning);
   font-size: 12.5px;
-}
-
-.relation-panel {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-muted, #f8fafc);
-}
-
-.relation-panel-label {
-  margin: 0 0 8px;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-}
-
-.relation-residuals {
-  width: 100%;
-  margin-bottom: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.5;
-  resize: vertical;
-}
-
-.relation-primary-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 7px 13px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-text);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.35;
-  text-decoration: none;
-  transition: background-color 0.15s ease;
-}
-
-.relation-primary-link:hover {
-  background: var(--btn-primary-hover);
 }
 
 .relation-demote-toggle {
