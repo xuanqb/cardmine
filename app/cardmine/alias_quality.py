@@ -159,11 +159,18 @@ def unblob(raw: bytes, dim: int) -> tuple[float, ...]:
     return struct.unpack(f"{dim}f", raw)
 
 
+def _sumprod(left, right) -> float:
+    return sum(a * b for a, b in zip(left, right))
+
+
+_SUMPROD = getattr(math, "sumprod", _sumprod)
+
+
 def cosine(left, right) -> float:
-    norm = math.sqrt(math.sumprod(left, left) * math.sumprod(right, right))
+    norm = math.sqrt(_SUMPROD(left, left) * _SUMPROD(right, right))
     if norm == 0.0:
         return 0.0
-    return math.sumprod(left, right) / norm
+    return _SUMPROD(left, right) / norm
 
 
 def _norm_len(text: str) -> int:
