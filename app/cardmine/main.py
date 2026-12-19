@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager, closing
 
 from fastapi import FastAPI, Request
@@ -24,8 +25,21 @@ from .db import connect, init_db
 from .scheduler import scheduler
 
 
+def _configure_logging() -> None:
+    app_logger = logging.getLogger("cardmine")
+    if app_logger.level == logging.NOTSET:
+        app_logger.setLevel(logging.INFO)
+    if not app_logger.handlers and not logging.getLogger().handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        )
+        app_logger.addHandler(handler)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    _configure_logging()
     init_db()
     with closing(connect()) as conn:
         ensure_history_backfilled(conn)
