@@ -67,7 +67,7 @@
     const aliasText = item.trigger_alias_front
       ? `「${item.trigger_alias_front}」`
       : `#${item.trigger_alias_id}`;
-    note.textContent = `通过旧别名 ${aliasText} 匹配（与别名相似度 ${sa}，与主卡仅 ${sp}%）`;
+    note.textContent = `通过旧别名 ${aliasText} 匹配（与别名 ${sa}，与主卡 ${sp}%）`;
     return note;
   }
 
@@ -246,6 +246,9 @@
         )
         .replace(/（与已合并来源「[\s\S]*?」相似）$/, "")
         .trim();
+      if (source.startsWith("疑似别名污染")) {
+        return { aiStatus: "none", text: source };
+      }
       if (source.includes("未 AI 复核")) {
         return { aiStatus: "none", text: aliasNote };
       }

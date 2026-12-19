@@ -294,13 +294,13 @@ function renderCandidate(item) {
     card.append(source);
   }
 
-  if (parsedReason.text) {
+  const anchorNote = relUI.renderAnchorNote(item);
+  if (parsedReason.text && !anchorNote) {
     const reason = document.createElement("p");
     reason.className = "candidate-reason";
     reason.textContent = parsedReason.text;
     card.append(reason);
   }
-  const anchorNote = relUI.renderAnchorNote(item);
   if (anchorNote) card.append(anchorNote);
   if (item.status === "pending") {
     const callbacks = { resolveOne, runAction: runRelationAction };
