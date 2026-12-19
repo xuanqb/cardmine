@@ -129,6 +129,23 @@
     return actions;
   }
 
+  function renderRelationHint(item) {
+    if (effectiveRelation(item) !== "existing_contains_new") return null;
+    const hint = document.createElement("p");
+    hint.className = "candidate-anchor-note";
+    if (item.left_has_anki) {
+      hint.textContent =
+        "左侧旧卡已推送 Anki，暂不可拆卡；如确定并入出现次数，可直接点「合并」。";
+      return hint;
+    }
+    hint.append("左侧旧卡尚未推送 Anki，建议先 ");
+    const link = document.createElement("a");
+    link.href = `/cards/${item.left_kp_id}`;
+    link.textContent = "去左卡拆卡";
+    hint.append(link, "；也可直接合并。");
+    return hint;
+  }
+
   function renderRelationPanel(item, callbacks) {
     const rel = effectiveRelation(item);
     if (rel === "new_contains_existing") {
@@ -185,65 +202,6 @@
 
       actions.append(primary, keep, ignore);
       wrap.append(label, textarea, actions);
-      return wrap;
-    }
-
-    if (rel === "existing_contains_new") {
-      const wrap = document.createElement("div");
-      wrap.className = "relation-panel";
-
-      const hint = document.createElement("p");
-      hint.className = "relation-panel-label";
-      hint.textContent = item.left_has_anki
-        ? "左侧旧卡已推送 Anki，暂不可拆卡。"
-        : "左侧旧卡尚未推送 Anki，可先去左卡拆开。";
-
-      const actions = document.createElement("div");
-      actions.className = "candidate-actions";
-
-      if (item.left_has_anki) {
-        const keep = document.createElement("button");
-        keep.type = "button";
-        keep.textContent = "保持独立";
-        keep.addEventListener("click", () =>
-          callbacks.resolveOne(item.id, "keep"),
-        );
-
-        const ignore = document.createElement("button");
-        ignore.type = "button";
-        ignore.className = "ghost";
-        ignore.textContent = "忽略";
-        ignore.addEventListener("click", () =>
-          callbacks.resolveOne(item.id, "ignore"),
-        );
-
-        actions.append(keep, ignore);
-      } else {
-        const splitLink = document.createElement("a");
-        splitLink.className = "relation-primary-link";
-        splitLink.href = `/cards/${item.left_kp_id}`;
-        splitLink.textContent = "去左卡拆卡";
-
-        const keep = document.createElement("button");
-        keep.type = "button";
-        keep.className = "ghost";
-        keep.textContent = "保持独立";
-        keep.addEventListener("click", () =>
-          callbacks.resolveOne(item.id, "keep"),
-        );
-
-        const ignore = document.createElement("button");
-        ignore.type = "button";
-        ignore.className = "ghost";
-        ignore.textContent = "忽略";
-        ignore.addEventListener("click", () =>
-          callbacks.resolveOne(item.id, "ignore"),
-        );
-
-        actions.append(splitLink, keep, ignore);
-      }
-
-      wrap.append(hint, actions);
       return wrap;
     }
 
@@ -304,6 +262,7 @@
     clearDemoteAlias,
     renderRelationBadge,
     renderAnchorNote,
+    renderRelationHint,
     renderDemoteCheckbox,
     renderDefaultActions,
     renderRelationPanel,

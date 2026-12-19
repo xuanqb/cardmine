@@ -308,6 +308,8 @@ function renderCandidate(item) {
     if (relPanel) {
       card.append(relPanel);
     } else {
+      const relHint = relUI.renderRelationHint(item);
+      if (relHint) card.append(relHint);
       card.append(keepSideControl(item, leftPane, rightPane));
       if ((item.left_back || "").trim() && (item.right_back || "").trim())
         card.append(backModeControl(item));
