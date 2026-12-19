@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import review
+from .. import review, review_relations
 from ..anki.service import delete_target_notes
 from ..db import utc_now
 from .settings import load_settings
@@ -35,6 +35,11 @@ class BatchIn(BaseModel):
 
 class ScanIn(BaseModel):
     mode: str = "verify"
+
+
+class AttachSplitIn(BaseModel):
+    residual_questions: list[str] = Field(default_factory=list)
+    target_kp_ids: list[int] = Field(default_factory=list)
 
 
 def _cleanup_unclaimed_notes(result: dict, enabled: bool) -> dict:
@@ -79,6 +84,32 @@ def resolve_batch(payload: BatchIn) -> dict:
     except review.ReviewError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     return _cleanup_unclaimed_notes(result, payload.delete_unclaimed_notes)
+
+
+@router.post("/dup-candidates/{candidate_id}/attach-split")
+def attach_and_split(candidate_id: int, payload: AttachSplitIn) -> dict:
+    try:
+        return review_relations.attach_and_split(
+            candidate_id, payload.residual_questions, payload.target_kp_ids
+        )
+    except review.ReviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@router.post("/dup-candidates/{candidate_id}/keep-demote-alias")
+def keep_and_demote_alias(candidate_id: int) -> dict:
+    try:
+        return review_relations.keep_and_demote_alias(candidate_id)
+    except review.ReviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@router.post("/dup-candidates/{candidate_id}/absorb-exact-only")
+def absorb_exact_only(candidate_id: int) -> dict:
+    try:
+        return review_relations.absorb_exact_only(candidate_id)
+    except review.ReviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
 def _set(job_id: str, **fields: Any) -> None:

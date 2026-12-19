@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import sqlite3
@@ -138,6 +139,16 @@ QMARK_RE = re.compile(r"[?？]")
 _NORM_STRIP_RE = re.compile(
     r"[\s`*_~'\"“”‘’()（）\[\]【】{}<>《》、，。！？!?：:;；,.\-—_/\\|]+"
 )
+
+
+def parse_json_list(raw) -> list:
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, list) else []
+    except (TypeError, json.JSONDecodeError):
+        return []
 
 
 def blob(vector: list[float] | tuple[float, ...]) -> bytes:

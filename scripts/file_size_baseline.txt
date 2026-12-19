@@ -2,8 +2,8 @@
 # 这些存量文件已超过脚本阈值，以记录的行数作为硬上限，只许减不许增。
 app/cardmine/anki/service.py 2790
 app/cardmine/api/cards.py 811
-app/cardmine/review.py 1675
+app/cardmine/review.py 1663
 app/web/app.js 1361
 app/web/cards.js 1638
 tests/test_anki_sync.py 1201
-tests/test_review_candidates.py 1446
+tests/test_review_candidates.py 1442

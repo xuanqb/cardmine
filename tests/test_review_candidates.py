@@ -935,14 +935,10 @@ class ArchivedDuplicateRulesTest(unittest.TestCase):
             )
             client, merger = self._new_merger(conn, with_chat=True)
 
-            # 高分同时命中归档卡(0.95)与活跃卡(0.947)，AI 判否后跳过归档卡，落入活跃卡生成候选
+            # 高分同时命中归档卡(0.95)与活跃卡(0.947)，AI 复核失败回退时跳过归档卡，落入活跃卡生成候选
             with (
                 mock.patch.object(client, "embed", return_value=[self._vec(0.95, 1)]),
-                mock.patch.object(
-                    client,
-                    "chat_json",
-                    return_value={"same": False, "reason": "不是同一题"},
-                ),
+                mock.patch.object(client, "chat_json", side_effect=AIError("timeout")),
             ):
                 m1 = self._insert_mention(conn, post_id, 1, "高分判否转活跃")
                 action, new_id = merger.resolve("高分判否转活跃", None, m1, group_id)

@@ -1,0 +1,350 @@
+"""Phase 2 Top-5 四分类对齐、split_card target_kp_id 与审核关系专项动作测试。"""
+
+import math
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP_DIR = ROOT / "app"
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from cardmine import config, db, review, review_relations  # noqa: E402
+from cardmine.collect.align import MAX_RESIDUALS, normalize_align_payload  # noqa: E402
+from cardmine.collect.merge import Merger  # noqa: E402
+
+TS = "2026-12-19T00:00:00+00:00"
+DIM = 4
+
+
+def _pack(vec: list[float]) -> bytes:
+    return struct.pack(f"{len(vec)}f", *vec)
+
+
+def _unit_vec(a: float, b: float, c: float = 0.0, d: float = 0.0) -> list[float]:
+    norm = math.sqrt(a * a + b * b + c * c + d * d)
+    return [a / norm, b / norm, c / norm, d / norm]
+
+
+class _AlignFakeClient:
+    def __init__(self, embed_map: dict[str, list[float]], response: dict | None = None):
+        self.embed_map = embed_map
+        self.response = response or {"relation": "DISTINCT", "matched_ids": [], "residual_questions": [], "reason": "distinct"}
+        self.configured = True
+        self.embeddings_configured = True
+        self.chat_calls = 0
+        self.last_user = ""
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed_map.get(t, [1.0, 0.0, 0.0, 0.0]) for t in texts]
+
+    def chat_json(self, system: str, user: str, **_kwargs) -> dict:
+        self.chat_calls += 1
+        self.last_user = user
+        return self.response
+
+
+class AlignPayloadTest(unittest.TestCase):
+    def test_normalize_align_payload_filters_invalid_ids_and_caps_residuals(self):
+        out = normalize_align_payload(
+            {
+                "relation": "NEW_CONTAINS_EXISTING",
+                "matched_ids": [1, 999, 1, "2"],
+                "residual_questions": [
+                    "原复合问句",
+                    "残差题A？",
+                    "残差题A",
+                    *[f"新题{i}？" for i in range(10)],
+                ],
+                "reason": "覆盖 1 和 2",
+            },
+            "原复合问句",
+            [1, 2, 3],
+        )
+        self.assertEqual(out["relation"], "NEW_CONTAINS_EXISTING")
+        self.assertEqual(out["matched_ids"], [1, 2])
+        self.assertEqual(len(out["residual_questions"]), MAX_RESIDUALS)
+        self.assertNotIn("原复合问句", out["residual_questions"])
+
+        # EQUIVALENT 只有幻觉 id 时降级为 DISTINCT
+        fallback = normalize_align_payload(
+            {
+                "relation": "EQUIVALENT",
+                "matched_ids": [999],
+                "residual_questions": [],
+                "reason": "bad",
+            },
+            "问题",
+            [1, 2],
+        )
+        self.assertEqual(fallback["relation"], "DISTINCT")
+        self.assertEqual(fallback["matched_ids"], [])
+
+
+class AlignAndRelationsIntegrationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="cardmine-align-")
+        self.orig_db = config.DB_PATH
+        self.orig_data = config.DATA_DIR
+        config.DATA_DIR = Path(self.tmpdir)
+        config.DB_PATH = Path(self.tmpdir) / "cardmine.db"
+        db.init_db()
+        with closing(db.connect()) as conn, conn:
+            self.gid = conn.execute(
+                "INSERT INTO module(name, path, created_by) VALUES('Java', 'Java', 'user')"
+            ).lastrowid
+            self.other_gid = conn.execute(
+                "INSERT INTO module(name, path, created_by) VALUES('Web', 'Web', 'user')"
+            ).lastrowid
+            self.feed_id = conn.execute(
+                "INSERT INTO feed(url, name, group_id) VALUES('https://example.com/r', 'F', ?)",
+                (self.gid,),
+            ).lastrowid
+            self.post_id = conn.execute(
+                "INSERT INTO post(guid, feed_id, title, fetched_at) VALUES('g1', ?, 'P1', ?)",
+                (self.feed_id, TS),
+            ).lastrowid
+
+    def tearDown(self):
+        config.DB_PATH = self.orig_db
+        config.DATA_DIR = self.orig_data
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _insert_card(
+        self, conn, front: str, vec: list[float] | None = None, *, group_id: int | None = None, status: str = "draft"
+    ) -> int:
+        gid = self.gid if group_id is None else group_id
+        kp_id = conn.execute(
+            "INSERT INTO knowledge_point(front_md, back_md, front_norm, group_id, status, created_at, updated_at) "
+            "VALUES(?, '', ?, ?, ?, ?, ?)",
+            (front, front, gid, status, TS, TS),
+        ).lastrowid
+        if vec is not None:
+            conn.execute(
+                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
+                (kp_id, DIM, _pack(vec)),
+            )
+            conn.execute(
+                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
+                (kp_id, front),
+            )
+        return kp_id
+
+    def _insert_mention(self, conn, raw_text: str, seq: int = 1, kp_id: int | None = None, status: str = "pending") -> int:
+        return int(
+            conn.execute(
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 0, ?, ?, ?, ?, ?)",
+                (self.post_id, seq, raw_text, kp_id, status, TS),
+            ).lastrowid
+        )
+
+    def _settings(self) -> dict:
+        return {
+            "dup_high_threshold": 0.90,
+            "dup_low_threshold": 0.75,
+            "ai_embedding_dim": DIM,
+        }
+
+    def test_merger_new_contains_existing_full_coverage_attaches_multi_cards(self):
+        with closing(db.connect()) as conn, conn:
+            k1 = self._insert_card(conn, "消息顺序性怎么保证？", _unit_vec(1.0, 0.0))
+            k2 = self._insert_card(conn, "消息幂等性怎么保证？", _unit_vec(0.95, 0.312))
+            q = "消息顺序性和幂等性怎么保证？"
+            m1 = self._insert_mention(conn, q, 1)
+            client = _AlignFakeClient(
+                {q: _unit_vec(0.98, 0.199)},
+                response={
+                    "relation": "NEW_CONTAINS_EXISTING",
+                    "matched_ids": [k1, k2],
+                    "residual_questions": [],
+                    "reason": "两张卡已完全覆盖",
+                },
+            )
+            merger = Merger(conn, client, self._settings())
+            action, kp_id = merger.resolve(q, None, m1, self.gid)
+            self.assertEqual((action, kp_id), ("attached", k1))
+            # k2 也应新增一条关联提及，且不能把复合问法写进 kp_alias
+            k2_cnt = conn.execute(
+                "SELECT COUNT(*) FROM mention WHERE kp_id = ? AND raw_text = ?", (k2, q)
+            ).fetchone()[0]
+            self.assertEqual(k2_cnt, 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM kp_alias").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 0)
+
+    def test_merger_new_contains_existing_with_residuals_and_distinct(self):
+        with closing(db.connect()) as conn, conn:
+            k1 = self._insert_card(conn, "synchronized 和 ReentrantLock 区别？", _unit_vec(1.0, 0.0))
+            q1 = "synchronized 与 ReentrantLock 区别及锁升级过程是什么？"
+            m1 = self._insert_mention(conn, q1, 1)
+            client = _AlignFakeClient(
+                {q1: _unit_vec(0.96, 0.28)},
+                response={
+                    "relation": "NEW_CONTAINS_EXISTING",
+                    "matched_ids": [k1],
+                    "residual_questions": ["synchronized 的锁升级过程是怎样的？"],
+                    "reason": "多了锁升级",
+                },
+            )
+            merger = Merger(conn, client, self._settings())
+            action, new_id = merger.resolve(q1, None, m1, self.gid)
+            self.assertEqual(action, "candidate")
+            self.assertIn(f"id={k1}", client.last_user)
+
+            cand = conn.execute(
+                "SELECT relation, residual_json, matched_kp_ids_json FROM dup_candidate WHERE right_kp_id = ?",
+                (new_id,),
+            ).fetchone()
+            self.assertEqual(cand["relation"], "new_contains_existing")
+            self.assertIn("锁升级", cand["residual_json"])
+
+            # DISTINCT 直接建新卡，不制造噪声审核候选
+            q2 = "数据库索引的原理是什么？"
+            m2 = self._insert_mention(conn, q2, 2)
+            client.embed_map[q2] = _unit_vec(0.95, 0.312)
+            client.response = {
+                "relation": "DISTINCT",
+                "matched_ids": [],
+                "residual_questions": [],
+                "reason": "独立考点",
+            }
+            action2, _ = merger.resolve(q2, None, m2, self.gid)
+            self.assertEqual(action2, "created")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 1)
+
+    def test_attach_and_split_action_and_undo_never_writes_compound_alias(self):
+        with closing(db.connect()) as conn, conn:
+            left_id = self._insert_card(conn, "Spring AOP 的实现原理是什么？")
+            right_id = self._insert_card(conn, "Spring AOP 原理与核心术语是什么？")
+            m_id = self._insert_mention(conn, "Spring AOP 原理与核心术语是什么？", 1, right_id, "pending")
+            cand_id = conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, mention_id, score, relation, residual_json, matched_kp_ids_json, created_at) "
+                "VALUES(?, ?, ?, 0.93, 'new_contains_existing', '[\"Spring AOP 的核心术语有哪些？\"]', ?, ?)",
+                (left_id, right_id, m_id, f"[{left_id}]", TS),
+            ).lastrowid
+
+        res = review_relations.attach_and_split(cand_id, ["Spring AOP 的核心术语有哪些？"])
+        self.assertTrue(res["deleted_right"])
+        self.assertEqual(len(res["created_ids"]), 1)
+        new_child_id = res["created_ids"][0]
+        with closing(db.connect()) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM knowledge_point WHERE id = ?", (right_id,)).fetchone())
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM mention WHERE kp_id = ?", (left_id,)).fetchone()[0], 1)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM mention WHERE kp_id = ?", (new_child_id,)).fetchone()[0], 1)
+            # 复合正面绝对不能进入 kp_alias
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM kp_alias").fetchone()[0], 0)
+
+        review.undo_action(res["action_id"])
+        with closing(db.connect()) as conn:
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM knowledge_point WHERE id = ?", (right_id,)).fetchone())
+            self.assertIsNone(conn.execute("SELECT 1 FROM knowledge_point WHERE id = ?", (new_child_id,)).fetchone())
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM mention WHERE kp_id = ?", (left_id,)).fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT status FROM dup_candidate WHERE id = ?", (cand_id,)).fetchone()[0], "pending")
+
+    def test_keep_and_demote_alias_and_undo(self):
+        with closing(db.connect()) as conn, conn:
+            left_id = self._insert_card(conn, "MySQL 索引如何优化？")
+            right_id = self._insert_card(conn, "数据库索引的原理是什么？")
+            alias_id = conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, match_mode, created_at) "
+                "VALUES(?, '数据库索引的原理及优化方式是什么？', '数据库索引的原理及优化方式是什么', ?, 'full', ?)",
+                (left_id, self.gid, TS),
+            ).lastrowid
+            cand_id = conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, trigger_alias_id, sim_primary, sim_alias, relation, reason, created_at) "
+                "VALUES(?, ?, 0.93, ?, 0.715, 0.93, 'alias_suspect', '疑似别名污染', ?)",
+                (left_id, right_id, alias_id, TS),
+            ).lastrowid
+
+        listed = review.list_candidates(status="pending")
+        self.assertEqual(listed["items"][0]["trigger_alias_front"], "数据库索引的原理及优化方式是什么？")
+
+        res = review_relations.keep_and_demote_alias(cand_id)
+        with closing(db.connect()) as conn:
+            self.assertEqual(conn.execute("SELECT match_mode FROM kp_alias WHERE id = ?", (alias_id,)).fetchone()[0], "audit_only")
+            self.assertEqual(conn.execute("SELECT status FROM dup_candidate WHERE id = ?", (cand_id,)).fetchone()[0], "kept")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_exclusion").fetchone()[0], 1)
+
+        review.undo_action(res["action_id"])
+        with closing(db.connect()) as conn:
+            self.assertEqual(conn.execute("SELECT match_mode FROM kp_alias WHERE id = ?", (alias_id,)).fetchone()[0], "full")
+            self.assertEqual(conn.execute("SELECT status FROM dup_candidate WHERE id = ?", (cand_id,)).fetchone()[0], "pending")
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_exclusion").fetchone()[0], 0)
+
+    def test_absorb_exact_only_and_undo(self):
+        with closing(db.connect()) as conn, conn:
+            target_id = conn.execute(
+                "INSERT INTO anki_target(name, base_url, created_at) VALUES('T', 'http://127.0.0.1:8765', ?)", (TS,)
+            ).lastrowid
+            left_id = self._insert_card(conn, "HTTP/1.0、HTTP/1.1 和 HTTP/2 有什么区别？")
+            conn.execute(
+                "INSERT INTO anki_sync(kp_id, target_id, anki_note_id, detached) VALUES(?, ?, 501, 0)",
+                (left_id, target_id),
+            )
+            right_id = self._insert_card(conn, "HTTP 1.0 和 HTTP 1.1 有什么区别？")
+            self._insert_mention(conn, "HTTP 1.0 和 HTTP 1.1 有什么区别？", 1, right_id, "pending")
+            cand_id = conn.execute(
+                "INSERT INTO dup_candidate(left_kp_id, right_kp_id, score, relation, created_at) "
+                "VALUES(?, ?, 0.92, 'existing_contains_new', ?)",
+                (left_id, right_id, TS),
+            ).lastrowid
+
+        listed = review.list_candidates(status="pending")
+        self.assertTrue(listed["items"][0]["left_has_anki"])
+
+        res = review_relations.absorb_exact_only(cand_id)
+        with closing(db.connect()) as conn:
+            alias_row = conn.execute(
+                "SELECT match_mode, owner_kp_id FROM kp_alias WHERE id = ?",
+                (res["absorbed_alias_id"],),
+            ).fetchone()
+            self.assertEqual(alias_row["match_mode"], "exact_only")
+            self.assertEqual(alias_row["owner_kp_id"], left_id)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM mention WHERE kp_id = ?", (left_id,)).fetchone()[0], 1)
+
+        review.undo_action(res["action_id"])
+        with closing(db.connect()) as conn:
+            self.assertIsNone(conn.execute("SELECT 1 FROM kp_alias WHERE id = ?", (res["absorbed_alias_id"],)).fetchone())
+            self.assertIsNotNone(conn.execute("SELECT 1 FROM knowledge_point WHERE id = ?", (right_id,)).fetchone())
+            self.assertEqual(conn.execute("SELECT status FROM dup_candidate WHERE id = ?", (cand_id,)).fetchone()[0], "pending")
+
+    def test_split_card_supports_explicit_target_kp_id_and_blocks_cross_group(self):
+        with closing(db.connect()) as conn, conn:
+            compound_id = self._insert_card(conn, "旧复合卡A和B")
+            existing_target = self._insert_card(conn, "已有A卡")
+            other_group_card = self._insert_card(conn, "跨组卡", group_id=self.other_gid)
+            self._insert_mention(conn, "旧复合卡A和B", 1, compound_id, "attached")
+
+        with self.assertRaises(review.ReviewError):
+            review.split_card(
+                compound_id,
+                [
+                    {"front_md": "子卡B"},
+                    {"front_md": "挂靠跨组", "target_kp_id": other_group_card},
+                ],
+                bind_index=0,
+            )
+
+        res = review.split_card(
+            compound_id,
+            [
+                {"front_md": "子卡B"},
+                {"front_md": "已有A卡", "target_kp_id": existing_target},
+            ],
+            bind_index=0,
+        )
+        self.assertEqual(res["merged_into"], [{"front_md": "已有A卡", "kp_id": existing_target}])
+        with closing(db.connect()) as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM mention WHERE kp_id = ?", (existing_target,)).fetchone()[0], 1
+            )
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM kp_alias").fetchone()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

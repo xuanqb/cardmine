@@ -14,6 +14,12 @@ from ..alias_quality import (
 )
 from ..db import utc_now
 from ..importer.textfmt import normalize_front
+from .align import (
+    MAX_ALIGN_CANDIDATES,
+    align_question,
+    copy_mention_to_cards,
+    insert_dup_candidate,
+)
 
 try:
     import sqlite_vec
@@ -386,6 +392,50 @@ class Merger:
             self.alias_error = str(exc)
         return total
 
+    def _copy_mention_to_cards(self, mention_id: int, kp_ids: list[int]) -> None:
+        copy_mention_to_cards(self.conn, mention_id, kp_ids)
+
+    def _insert_candidate(
+        self,
+        *,
+        front: str,
+        module_id: int | None,
+        vector: list[float],
+        group_id: int | None,
+        left_kp_id: int,
+        mention_id: int,
+        score: float,
+        reason: str,
+        trigger_alias_id: int | None = None,
+        sim_primary: float | None = None,
+        sim_alias: float | None = None,
+        relation: str | None = None,
+        residual_questions: list[str] | None = None,
+        matched_kp_ids: list[int] | None = None,
+    ) -> tuple[str, int | None]:
+        try:
+            kp_id, created = self._create_kp(front, module_id, vector, group_id)
+        except sqlite3.Error as exc:
+            self.vector_error = str(exc)
+            return "failed", None
+        if not created:
+            return "attached", kp_id
+        insert_dup_candidate(
+            self.conn,
+            left_kp_id=left_kp_id,
+            right_kp_id=kp_id,
+            mention_id=mention_id,
+            score=score,
+            reason=reason,
+            trigger_alias_id=trigger_alias_id,
+            sim_primary=sim_primary,
+            sim_alias=sim_alias,
+            relation=relation,
+            residual_questions=residual_questions,
+            matched_kp_ids=matched_kp_ids,
+        )
+        return "candidate", kp_id
+
     def resolve(
         self,
         front: str,
@@ -444,6 +494,7 @@ class Merger:
             current = merged_hits.get(kp_id)
             if current is None or score > current["score"]:
                 merged_hits[kp_id] = {
+                    "kp_id": int(kp_id),
                     "score": score,
                     "primary_front": kp["front_md"],
                     "alias": False,
@@ -480,6 +531,7 @@ class Merger:
             current = merged_hits.get(owner)
             if current is None or score > current["score"]:
                 merged_hits[owner] = {
+                    "kp_id": int(owner),
                     "score": score,
                     "primary_front": primary_front,
                     "alias": True,
@@ -488,100 +540,195 @@ class Merger:
                     "archived": status == "archived",
                 }
 
-        best_middle: tuple[int, float, str, int | None, float | None, float | None] | None = None
-        for kp_id, hit in sorted(
-            merged_hits.items(), key=lambda item: item[1]["score"], reverse=True
-        ):
+        top_hits = sorted(
+            merged_hits.values(), key=lambda item: item["score"], reverse=True
+        )[:MAX_ALIGN_CANDIDATES]
+
+        clean_hits: list[dict] = []
+        suspect_hits: list[dict] = []
+        for hit in top_hits:
             score = hit["score"]
-            primary_front = hit["primary_front"]
-            alias_id = hit["alias_id"]
-            alias_front = hit["alias_front"]
-            sim_alias = score if hit["alias"] else None
             if hit["alias"]:
-                sim_primary = direct_scores.get(kp_id)
+                sim_primary = direct_scores.get(hit["kp_id"])
                 if sim_primary is None:
                     # 污染别名场景下主卡往往进不了 Top-K，必须按 kp_id 主动现算
-                    primary_vec = read_card_vector(self.conn, kp_id, self.dim)
+                    primary_vec = read_card_vector(self.conn, hit["kp_id"], self.dim)
                     if primary_vec is not None:
                         sim_primary = _cosine(vector, primary_vec)
+                hit["sim_primary"] = sim_primary
+                hit["sim_alias"] = score
                 if is_alias_suspect(sim_primary, score):
-                    if not hit["archived"] and best_middle is None:
-                        suspect_reason = format_suspect_reason(
-                            alias_front or "", score, sim_primary or 0.0
-                        )
-                        best_middle = (
-                            kp_id,
-                            score,
-                            suspect_reason,
-                            alias_id,
-                            sim_primary,
-                            sim_alias,
-                        )
-                    continue
-                reason = f"与已合并来源「{(alias_front or '')[:60]}」相似度 {score:.2f}"
-            else:
-                sim_primary = score
-                reason = f"相似度 {score:.2f}"
-            if score >= self.high and self.client.configured:
-                try:
-                    # 始终把主卡正面喂给 LLM，避免脏别名误导复核
-                    same, ai_reason = _verify_same(self.client, front, primary_front)
-                except AIError as exc:
-                    same, ai_reason = False, f"LLM 复核失败: {exc}"
-                if ai_reason:
-                    reason = f"{reason}；{ai_reason}" if hit["alias"] else ai_reason
-                if same:
-                    aliases.record_auto_alias(
-                        self.conn,
-                        kp_id,
-                        front,
-                        module_id=module_id,
-                        group_id=group_id,
-                        vector=vector,
-                        dim=self.dim,
-                        sim_primary=sim_primary,
+                    hit["suspect_reason"] = format_suspect_reason(
+                        hit["alias_front"] or "", score, sim_primary or 0.0
                     )
-                    return "attached", kp_id
-            # 归档卡只作静默去重锚点（精确匹配与高分 AI 自动挂靠），未挂靠时不进审核队列
-            if hit["archived"]:
-                continue
-            if best_middle is None:
-                best_middle = (
-                    kp_id,
-                    score,
-                    reason,
-                    alias_id,
-                    sim_primary,
-                    sim_alias,
+                    suspect_hits.append(hit)
+                    continue
+            else:
+                hit["sim_primary"] = score
+                hit["sim_alias"] = None
+            clean_hits.append(hit)
+
+        # 最高分本身命中疑似别名污染：直接跳过 LLM 并记录 trigger_alias_id 供审核一键降级
+        if top_hits and top_hits[0] in suspect_hits and top_hits[0]["score"] >= self.high:
+            lead = top_hits[0]
+            if not lead["archived"]:
+                return self._insert_candidate(
+                    front=front,
+                    module_id=module_id,
+                    vector=vector,
+                    group_id=group_id,
+                    left_kp_id=lead["kp_id"],
+                    mention_id=mention_id,
+                    score=lead["score"],
+                    reason=lead["suspect_reason"],
+                    trigger_alias_id=lead["alias_id"],
+                    sim_primary=lead["sim_primary"],
+                    sim_alias=lead["sim_alias"],
+                    relation="alias_suspect",
                 )
 
-        if best_middle is not None:
-            left_kp_id, score, reason, trigger_alias_id, sim_primary, sim_alias = best_middle
+        if clean_hits and clean_hits[0]["score"] >= self.high and self.client.configured:
+            hit_map = {item["kp_id"]: item for item in clean_hits}
             try:
-                kp_id, created = self._create_kp(front, module_id, vector, group_id)
-            except sqlite3.Error as exc:
-                self.vector_error = str(exc)
-                return "failed", None
-            if not created:
-                return "attached", kp_id
-            self.conn.execute(
-                "INSERT INTO dup_candidate"
-                "(left_kp_id, right_kp_id, mention_id, score, reason, "
-                " trigger_alias_id, sim_primary, sim_alias, created_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    left_kp_id,
-                    kp_id,
-                    mention_id,
-                    score,
-                    reason,
-                    trigger_alias_id,
-                    sim_primary,
-                    sim_alias,
-                    utc_now(),
-                ),
+                aligned = align_question(self.client, front, clean_hits)
+            except AIError as exc:
+                fallback = next(
+                    (item for item in clean_hits if not item["archived"]), None
+                )
+                if fallback is None:
+                    action, kp_id, _ = self._create(front, module_id, vector, group_id)
+                    return action, kp_id
+                prefix = (
+                    f"与已合并来源「{(fallback['alias_front'] or '')[:60]}」相似度 {fallback['score']:.2f}；"
+                    if fallback["alias"]
+                    else ""
+                )
+                return self._insert_candidate(
+                    front=front,
+                    module_id=module_id,
+                    vector=vector,
+                    group_id=group_id,
+                    left_kp_id=fallback["kp_id"],
+                    mention_id=mention_id,
+                    score=fallback["score"],
+                    reason=f"{prefix}LLM 复核失败: {exc}",
+                    trigger_alias_id=fallback["alias_id"],
+                    sim_primary=fallback["sim_primary"],
+                    sim_alias=fallback["sim_alias"],
+                )
+
+            relation = aligned["relation"]
+            matched_ids = aligned["matched_ids"]
+            residuals = aligned["residual_questions"]
+            ai_reason = aligned["reason"]
+
+            if relation == "EQUIVALENT" and matched_ids:
+                target = hit_map[matched_ids[0]]
+                aliases.record_auto_alias(
+                    self.conn,
+                    target["kp_id"],
+                    front,
+                    module_id=module_id,
+                    group_id=group_id,
+                    vector=vector,
+                    dim=self.dim,
+                    sim_primary=target["sim_primary"],
+                )
+                return "attached", target["kp_id"]
+
+            if relation == "NEW_CONTAINS_EXISTING" and matched_ids:
+                if not residuals:
+                    # 新复合句已被库内 1 到多张卡完全覆盖：直接挂靠多卡，不建新卡也不写复合别名
+                    if len(matched_ids) > 1:
+                        self._copy_mention_to_cards(mention_id, matched_ids[1:])
+                    return "attached", matched_ids[0]
+                active_matches = [
+                    cid for cid in matched_ids if not hit_map[cid]["archived"]
+                ]
+                if not active_matches:
+                    action, kp_id, _ = self._create(front, module_id, vector, group_id)
+                    return action, kp_id
+                lead = hit_map[active_matches[0]]
+                reason = (
+                    f"与已合并来源「{(lead['alias_front'] or '')[:60]}」相似度 {lead['score']:.2f}；{ai_reason}"
+                    if lead["alias"] and ai_reason
+                    else (ai_reason or f"新问句包含已有卡，建议挂靠并拆出 {len(residuals)} 个差集考点")
+                )
+                return self._insert_candidate(
+                    front=front,
+                    module_id=module_id,
+                    vector=vector,
+                    group_id=group_id,
+                    left_kp_id=lead["kp_id"],
+                    mention_id=mention_id,
+                    score=lead["score"],
+                    reason=reason,
+                    trigger_alias_id=lead["alias_id"],
+                    sim_primary=lead["sim_primary"],
+                    sim_alias=lead["sim_alias"],
+                    relation="new_contains_existing",
+                    residual_questions=residuals,
+                    matched_kp_ids=active_matches,
+                )
+
+            if relation == "EXISTING_CONTAINS_NEW" and matched_ids:
+                lead = hit_map[matched_ids[0]]
+                if lead["archived"]:
+                    action, kp_id, _ = self._create(front, module_id, vector, group_id)
+                    return action, kp_id
+                reason = (
+                    f"与已合并来源「{(lead['alias_front'] or '')[:60]}」相似度 {lead['score']:.2f}；{ai_reason}"
+                    if lead["alias"] and ai_reason
+                    else (ai_reason or "已有卡范围覆盖当前新问题")
+                )
+                return self._insert_candidate(
+                    front=front,
+                    module_id=module_id,
+                    vector=vector,
+                    group_id=group_id,
+                    left_kp_id=lead["kp_id"],
+                    mention_id=mention_id,
+                    score=lead["score"],
+                    reason=reason,
+                    trigger_alias_id=lead["alias_id"],
+                    sim_primary=lead["sim_primary"],
+                    sim_alias=lead["sim_alias"],
+                    relation="existing_contains_new",
+                    matched_kp_ids=[lead["kp_id"]],
+                )
+
+            # DISTINCT：明确不相关/独立考点，直接建新卡，不制造噪声候选
+            action, kp_id, _ = self._create(front, module_id, vector, group_id)
+            return action, kp_id
+
+        # 中分段（low <= score < high）或未配 Chat 模型：跳过归档卡，选最高分活卡入审核队列
+        fallback_hit = next(
+            (item for item in top_hits if not item["archived"]), None
+        )
+        if fallback_hit is not None:
+            if fallback_hit in suspect_hits:
+                reason = fallback_hit["suspect_reason"]
+                relation = "alias_suspect"
+            elif fallback_hit["alias"]:
+                reason = f"与已合并来源「{(fallback_hit['alias_front'] or '')[:60]}」相似度 {fallback_hit['score']:.2f}"
+                relation = None
+            else:
+                reason = f"相似度 {fallback_hit['score']:.2f}"
+                relation = None
+            return self._insert_candidate(
+                front=front,
+                module_id=module_id,
+                vector=vector,
+                group_id=group_id,
+                left_kp_id=fallback_hit["kp_id"],
+                mention_id=mention_id,
+                score=fallback_hit["score"],
+                reason=reason,
+                trigger_alias_id=fallback_hit["alias_id"],
+                sim_primary=fallback_hit["sim_primary"],
+                sim_alias=fallback_hit["sim_alias"],
+                relation=relation,
             )
-            return "candidate", kp_id
 
         action, kp_id, _ = self._create(front, module_id, vector, group_id)
         return action, kp_id

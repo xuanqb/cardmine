@@ -10,7 +10,7 @@ from typing import Any, Callable
 
 from . import aliases
 from .ai import AIClient, AIError
-from .alias_quality import format_suspect_reason, is_alias_suspect
+from .alias_quality import format_suspect_reason, is_alias_suspect, parse_json_list
 from .collect.merge import Merger, _verify_same, drop_vectors
 from .db import connect, utc_now
 from .importer.textfmt import normalize_front
@@ -250,7 +250,10 @@ def list_candidates(
             f"""
             SELECT c.id, c.left_kp_id, c.right_kp_id, c.mention_id, c.score,
                    c.reason, c.trigger_alias_id, c.sim_primary, c.sim_alias,
+                   c.relation, c.residual_json, c.matched_kp_ids_json,
                    c.status, c.created_at, c.resolved_at,
+                   ta.front_md AS trigger_alias_front,
+                   EXISTS (SELECT 1 FROM anki_sync s WHERE s.kp_id = c.left_kp_id AND s.anki_note_id IS NOT NULL) AS left_has_anki,
                    lk.front_md AS left_front, lk.back_md AS left_back,
                    lk.status AS left_status, lm.path AS left_module,
                    rk.front_md AS right_front, rk.back_md AS right_back,
@@ -270,6 +273,7 @@ def list_candidates(
             LEFT JOIN module rm ON rm.id = rk.module_id
             LEFT JOIN mention me ON me.id = c.mention_id
             LEFT JOIN post p ON p.id = me.post_id
+            LEFT JOIN kp_alias ta ON ta.id = c.trigger_alias_id
             WHERE {where}
             ORDER BY c.score DESC, c.created_at DESC, c.id DESC
             LIMIT ? OFFSET ?
@@ -278,6 +282,10 @@ def list_candidates(
         ).fetchall()
 
         items = [dict(row) for row in rows]
+        for item in items:
+            item["left_has_anki"] = bool(item.get("left_has_anki"))
+            item["residual_questions"] = parse_json_list(item.pop("residual_json", None))
+            item["matched_kp_ids"] = parse_json_list(item.pop("matched_kp_ids_json", None))
         _attach_card_sources(conn, items)
 
     return {
@@ -336,26 +344,13 @@ def _restore(conn, table: str, row: dict, key: str) -> None:
 
 def _restore_sync(conn, row: dict) -> None:
     key = (row["kp_id"], row["target_id"])
-    exists = conn.execute(
-        "SELECT 1 FROM anki_sync WHERE kp_id = ? AND target_id = ?", key
-    ).fetchone()
-    columns = [
-        column for column in row if column not in ("kp_id", "target_id")
-    ]
+    exists = conn.execute("SELECT 1 FROM anki_sync WHERE kp_id = ? AND target_id = ?", key).fetchone()
+    columns = [column for column in row if column not in ("kp_id", "target_id")]
     if exists:
-        conn.execute(
-            f"UPDATE anki_sync SET "
-            f"{', '.join(f'{column} = ?' for column in columns)} "
-            f"WHERE kp_id = ? AND target_id = ?",
-            [row[column] for column in columns] + list(key),
-        )
+        conn.execute(f"UPDATE anki_sync SET {', '.join(f'{column} = ?' for column in columns)} WHERE kp_id = ? AND target_id = ?", [row[column] for column in columns] + list(key))
         return
     names = list(row)
-    conn.execute(
-        f"INSERT INTO anki_sync({', '.join(names)}) "
-        f"VALUES({', '.join('?' for _ in names)})",
-        [row[name] for name in names],
-    )
+    conn.execute(f"INSERT INTO anki_sync({', '.join(names)}) VALUES({', '.join('?' for _ in names)})", [row[name] for name in names])
 
 
 def _resolve(
@@ -385,27 +380,11 @@ def _resolve(
 
     if action == "merge":
         kps = [dict(left), dict(right)]
-        mentions = (
-            _snapshot(
-                conn,
-                "mention",
-                "WHERE kp_id = ? OR id = ?",
-                (discarded_id, mention_id),
-            )
-            if mention_id is not None
-            else _snapshot(conn, "mention", "WHERE kp_id = ?", (discarded_id,))
-        )
-        syncs = _snapshot(
-            conn, "anki_sync", "WHERE kp_id IN (?, ?)", (left_id, right_id)
-        )
+        mentions = _snapshot(conn, "mention", "WHERE kp_id = ? OR id = ?", (discarded_id, mention_id)) if mention_id is not None else _snapshot(conn, "mention", "WHERE kp_id = ?", (discarded_id,))
+        syncs = _snapshot(conn, "anki_sync", "WHERE kp_id IN (?, ?)", (left_id, right_id))
     elif action == "keep":
-        kps = []
-        mentions = (
-            _snapshot(conn, "mention", "WHERE id = ?", (mention_id,))
-            if mention_id is not None
-            else []
-        )
-        syncs = []
+        kps, syncs = [], []
+        mentions = _snapshot(conn, "mention", "WHERE id = ?", (mention_id,)) if mention_id is not None else []
     else:
         kps = [dict(right)]
         mentions = _snapshot(conn, "mention", "WHERE kp_id = ?", (right_id,))
@@ -889,13 +868,9 @@ def split_card(card_id: int, items: list[dict], bind_index: int = 0) -> dict:
         if not norm:
             raise ReviewError("每张子卡都要填写正面")
         raw_back = item.get("back_md")
-        prepared.append(
-            {
-                "front_md": front,
-                "front_norm": norm,
-                "back_md": None if raw_back is None else str(raw_back).strip(),
-            }
-        )
+        raw_target = item.get("target_kp_id")
+        target_kp_id = int(raw_target) if raw_target not in (None, "") else None
+        prepared.append({"front_md": front, "front_norm": norm, "back_md": None if raw_back is None else str(raw_back).strip(), "target_kp_id": target_kp_id})
     if len({item["front_norm"] for item in prepared}) != len(prepared):
         raise ReviewError("子卡正面不能重复")
 
@@ -945,6 +920,17 @@ def split_card(card_id: int, items: list[dict], bind_index: int = 0) -> dict:
 
         for index, item in enumerate(prepared):
             if index == bind_index:
+                continue
+            explicit_target = item.get("target_kp_id")
+            if explicit_target is not None:
+                if explicit_target == card_id:
+                    raise ReviewError("子卡目标不能指向原卡本身")
+                t_row = conn.execute("SELECT id, group_id FROM knowledge_point WHERE id = ?", (explicit_target,)).fetchone()
+                if t_row is None or t_row["group_id"] != group_id:
+                    raise ReviewError("目标卡片不存在或跨组", 400)
+                target_id = int(t_row["id"])
+                merged_into.append({"front_md": item["front_md"], "kp_id": target_id})
+                copied_mention_ids.extend(_copy_mentions(conn, mentions, target_id))
                 continue
             existing = find_same_front(item["front_norm"])
             if existing is not None:
@@ -1099,9 +1085,11 @@ def undo_action(action_id: int) -> dict:
                     kp_ids,
                 )
         elif row["action"] == "keep":
-            conn.execute(
-                "DELETE FROM dup_exclusion WHERE action_id = ?", (action_id,)
-            )
+            conn.execute("DELETE FROM dup_exclusion WHERE action_id = ?", (action_id,))
+        elif row["action"] in ("attach_and_split", "keep_and_demote_alias", "absorb_exact_only"):
+            from .review_relations import undo_relation_action
+
+            undo_relation_action(conn, action_id, row["action"], payload)
         elif row["action"] == "split_cards":
             mention_ids = [int(item) for item in payload.get("copied_mention_ids") or []]
             created_ids = [int(item) for item in payload.get("created_ids") or []]

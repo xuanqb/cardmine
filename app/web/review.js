@@ -1,4 +1,5 @@
 const { fetchJSON, debounce, formatTime, statusMeta } = window.cm;
+const relUI = window.cmReviewRelations;
 
 const listEl = document.getElementById("candidate-list");
 const toast = document.getElementById("toast");
@@ -35,6 +36,7 @@ const ACTION_LABEL = {
   keep: "保持独立",
   ignore: "忽略",
   split_cards: "拆卡",
+  ...relUI.ACTION_LABELS,
 };
 
 let toastTimer = null;
@@ -51,23 +53,9 @@ function showToast(message, isError = false) {
   }, 3000);
 }
 
-function excerpt(markdown, max = 180) {
-  const text = (markdown || "")
-    .replace(/```[\s\S]*?```/g, " [代码] ")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/[#>*_`~|[\]()!-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (!text) return "（背面为空）";
-  return text.length > max ? `${text.slice(0, max)}…` : text;
-}
+const excerpt = relUI.excerpt;
 
-function badge(text, className) {
-  const span = document.createElement("span");
-  span.className = `badge ${className || ""}`.trim();
-  span.textContent = text;
-  return span;
-}
+const badge = relUI.badge;
 
 function getKeepSide(id) {
   return keepSide.get(id) || "left";
@@ -174,9 +162,8 @@ function keepSideControl(item, leftPane, rightPane) {
 
   const update = (side) => {
     keepSide.set(item.id, side);
-    for (const button of buttons) {
+    for (const button of buttons)
       button.classList.toggle("active", button.dataset.side === side);
-    }
     leftPane.querySelector(".compare-label").textContent = sideLabel(
       item,
       "left",
@@ -245,34 +232,7 @@ function backModeControl(item) {
   return row;
 }
 
-function parseCandidateReason(raw) {
-  const source = (raw || "").trim();
-  if (!source) return { aiStatus: "none", text: "" };
-
-  // 别名命中的候选可能两张卡毫无关系，别名线索必须留下来解释这次匹配
-  const aliasMatch = source.match(/与已合并来源「([\s\S]*?)」/);
-  const aliasNote = aliasMatch ? `匹配到别名「${aliasMatch[1]}」` : "";
-  const withAlias = (text) =>
-    aliasNote ? (text ? `${text}（${aliasNote}）` : aliasNote) : text;
-
-  const text = source
-    .replace(/（未 AI 复核；与已合并来源「[\s\S]*?」相似）/g, "")
-    .replace(/（未 AI 复核）/g, "")
-    .replace(/^与已合并来源「[\s\S]*?」相似度\s*\d+(?:\.\d+)?(?:；\s*)?/, "")
-    .replace(/（与已合并来源「[\s\S]*?」相似）$/, "")
-    .trim();
-
-  if (source.includes("未 AI 复核")) {
-    return { aiStatus: "none", text: aliasNote };
-  }
-  if (text.startsWith("LLM 复核失败")) {
-    return { aiStatus: "failed", text: withAlias(text) };
-  }
-  if (!text || /^相似度\s*\d+(?:\.\d+)?$/.test(text)) {
-    return { aiStatus: "none", text: aliasNote };
-  }
-  return { aiStatus: "done", text: withAlias(text) };
-}
+const parseCandidateReason = relUI.parseCandidateReason;
 
 function renderCandidate(item) {
   const card = document.createElement("article");
@@ -320,6 +280,8 @@ function renderCandidate(item) {
     aiTag.title = "仅按向量相似度匹配，未经 AI 复核";
   }
   head.append(aiTag);
+  const relBadge = relUI.renderRelationBadge(item);
+  if (relBadge) head.append(relBadge);
 
   if (item.same_post) {
     const tag = document.createElement("span");
@@ -364,12 +326,22 @@ function renderCandidate(item) {
     reason.textContent = parsedReason.text;
     card.append(reason);
   }
+  const anchorNote = relUI.renderAnchorNote(item);
+  if (anchorNote) card.append(anchorNote);
   if (item.status === "pending") {
-    card.append(keepSideControl(item, leftPane, rightPane));
-    if ((item.left_back || "").trim() && (item.right_back || "").trim()) {
-      card.append(backModeControl(item));
+    const relPanel = relUI.renderRelationPanel(item, {
+      resolveOne,
+      runAction: runRelationAction,
+    });
+    if (relPanel) {
+      card.append(relPanel);
+    } else {
+      card.append(keepSideControl(item, leftPane, rightPane));
+      if ((item.left_back || "").trim() && (item.right_back || "").trim()) {
+        card.append(backModeControl(item));
+      }
+      card.append(candidateActions(item));
     }
-    card.append(candidateActions(item));
   }
   return card;
 }
@@ -466,6 +438,30 @@ async function loadCandidates() {
     renderCandidates(data);
   } catch (error) {
     showToast(error.message || "读取审核队列失败", true);
+  }
+}
+
+async function runRelationAction(candidateId, url, body, okMessage) {
+  if (busy) return;
+  busy = true;
+  updateBatchButtons();
+  try {
+    await fetchJSON(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    selected.delete(candidateId);
+    keepSide.delete(candidateId);
+    backMode.delete(candidateId);
+    showToast(okMessage);
+    actionState.page = 1;
+    await Promise.all([loadCandidates(), loadActions()]);
+  } catch (error) {
+    showToast(error.message || "操作失败", true);
+  } finally {
+    busy = false;
+    updateBatchButtons();
   }
 }
 
