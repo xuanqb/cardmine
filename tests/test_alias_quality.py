@@ -256,6 +256,16 @@ class AliasQualityIntegrationTest(unittest.TestCase):
             ).fetchone()[0]
             self.assertEqual(restored, "full")
 
+    def test_backfill_history_skips_vector_quality_checks(self):
+        with closing(db.connect()) as conn, conn:
+            left_id = self._insert_card(conn, "主卡A", _unit_vec(1.0, 0.0))
+            right_id = self._insert_card(conn, "旧卡B", _unit_vec(0.92, 0.39))
+        review.merge_cards(left_id, [right_id])
+        with closing(db.connect()) as conn:
+            with patch("cardmine.aliases.read_card_vector") as mock_read:
+                aliases.backfill_history(conn)
+            mock_read.assert_not_called()
+
     def test_merger_anchor_skips_llm_when_suspect_and_uses_primary_front(self):
         primary_vec = _unit_vec(1.0, 0.0)
         alias_vec = _unit_vec(0.5, 0.866)

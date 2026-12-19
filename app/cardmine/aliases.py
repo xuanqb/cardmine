@@ -168,8 +168,10 @@ def record_merge(
     sources,
     resolved_owner_id: int | None = None,
     dim: int | None = None,
+    *,
+    check_quality: bool = True,
 ) -> list[dict]:
-    """把被合并卡片的正面写成别名，记录合并链，并降级不达标的继承别名。"""
+    """把被合并卡片的正面写成别名，记录合并链；实时合并时顺带降级不达标的继承别名。"""
     now = utc_now()
     target_id = (
         resolved_owner_id
@@ -183,10 +185,10 @@ def record_merge(
     group_id = owner["group_id"] if owner is not None else None
     owner_front_md = owner["front_md"] if owner is not None else ""
     owner_front_norm = owner["front_norm"] if owner is not None else None
-    eff_dim = dim if dim is not None else detect_vec_dim(conn)
+    eff_dim = (dim if dim is not None else detect_vec_dim(conn)) if check_quality else None
     survivor_vec = (
         read_card_vector(conn, target_id, eff_dim)
-        if owner is not None and eff_dim
+        if check_quality and owner is not None and eff_dim
         else None
     )
     source_id_set = {
@@ -199,7 +201,7 @@ def record_merge(
         _demote_inherited_aliases(
             conn, source_id_set, target_id, owner_front_md, survivor_vec, eff_dim
         )
-        if owner is not None
+        if check_quality and owner is not None
         else []
     )
     for source in sources:
@@ -223,13 +225,15 @@ def record_merge(
         front_norm = _field(source, "front_norm") or normalize_front(front_md)
         if not front_norm or front_norm == owner_front_norm:
             continue
-        signals = structural_signals(front_md, owner_front_md)
+        signals = structural_signals(front_md, owner_front_md) if check_quality else None
         source_vec = (
             read_card_vector(conn, source_id, eff_dim)
-            if survivor_vec is not None and eff_dim
+            if check_quality and survivor_vec is not None and eff_dim
             else None
         )
-        if signals["is_compound_expansion"]:
+        if not check_quality:
+            match_mode = "full"
+        elif signals["is_compound_expansion"]:
             match_mode = "audit_only"
         elif survivor_vec is not None and source_vec is not None:
             sim_primary = _cosine(source_vec, survivor_vec)
@@ -643,7 +647,12 @@ def backfill_history(conn) -> int:
     for action_id, survivor_id, sources in resolved_actions:
         final_owner = _resolve_with_edges(conn, edges, survivor_id)
         record_merge(
-            conn, action_id, survivor_id, sources, resolved_owner_id=final_owner
+            conn,
+            action_id,
+            survivor_id,
+            sources,
+            resolved_owner_id=final_owner,
+            check_quality=False,
         )
         total += len(sources)
     conn.commit()
