@@ -366,3 +366,25 @@ CARDMINE_DATA_DIR=../data CARDMINE_SCHEDULER=0 \
 ```
 
 浏览器打开 `http://127.0.0.1:8080`。本地开发通常不启动 Anki 容器，仪表盘会显示 Anki 未连接，属正常现象。
+
+### 拉取生产快照排查问题（可选）
+
+使用 `scripts/sync_prod_db.py`（纯标准库，通过 SSH + `docker exec` 只读流式拉取，不在生产写临时文件）把生产数据拉为 `data/snapshots/prod-<时间>/` 独立目录，不覆盖本地开发库：
+
+```bash
+# 直接传参
+python3 scripts/sync_prod_db.py --ssh-host user@your-server-ip
+
+# 或先在本地 .env 配置 CARDMINE_PROD_SSH，再按需连带 media 目录拉取
+python3 scripts/sync_prod_db.py --with-media --keep 3
+```
+
+配置优先级为 **CLI 参数 > 环境变量 > `.env`**：
+
+| 参数 | 环境变量 | 默认 | 说明 |
+|---|---|---|---|
+| `--ssh-host` | `CARDMINE_PROD_SSH` | 无（必填） | 生产宿主机 SSH 目标 |
+| `--container` | `CARDMINE_PROD_CONTAINER` | `cardmine-app` | 生产应用容器名 |
+| `--remote-data-dir` | `CARDMINE_PROD_DATA_DIR` | 容器 `CARDMINE_DATA_DIR` 或 `/data` | 容器内数据目录 |
+
+脚本会校验 `PRAGMA integrity_check`、对比 `PRAGMA user_version` 与本地迁移版本、写入 `meta.json`，并在结束时打印启动命令（含 `CARDMINE_DATA_DIR=<快照目录>` 与 `CARDMINE_SCHEDULER=0`）。快照保留生产 `setting`（含明文 API Key）与 `anki_target`，请勿外传或提交，并避免手动误点推送。
