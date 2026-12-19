@@ -17,6 +17,8 @@ if str(APP_DIR) not in sys.path:
 from cardmine import config, db, review, review_relations  # noqa: E402
 from cardmine.collect.align import MAX_RESIDUALS, normalize_align_payload  # noqa: E402
 from cardmine.collect.merge import Merger  # noqa: E402
+from cardmine.collect.service import FetchReport, _store_mentions  # noqa: E402
+from cardmine.importer.textfmt import normalize_front  # noqa: E402
 
 TS = "2026-12-19T00:00:00+00:00"
 DIM = 4
@@ -344,6 +346,99 @@ class AlignAndRelationsIntegrationTest(unittest.TestCase):
                 conn.execute("SELECT COUNT(*) FROM mention WHERE kp_id = ?", (existing_target,)).fetchone()[0], 1
             )
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM kp_alias").fetchone()[0], 0)
+
+    def test_store_mentions_skips_same_raw_new_siblings_but_keeps_existing_card(self):
+        with closing(db.connect()) as conn, conn:
+            group = conn.execute("SELECT * FROM module WHERE id = ?", (self.gid,)).fetchone()
+            existing_old = self._insert_card(
+                conn, "Redis 持久化机制及如何选择？", _unit_vec(0.0, 1.0)
+            )
+            conn.execute(
+                "UPDATE knowledge_point SET front_norm = ? WHERE id = ?",
+                (normalize_front("Redis 持久化机制及如何选择？"), existing_old),
+            )
+            raw_new = "RDB 和 AOF 的区别与优缺点？"
+            raw_old = "Redis 持久化机制和淘汰策略？"
+            q_a = "RDB 和 AOF 的工作原理是什么？"
+            q_b = "RDB 和 AOF 的区别及优缺点是什么？"
+            q_c = "Redis 持久化机制是什么？"
+            client = _AlignFakeClient(
+                {
+                    # 两个同句新建兄弟卡向量高度相近（模拟 AQS 加锁/解锁、RDB/AOF 互撞）
+                    q_a: _unit_vec(1.0, 0.0),
+                    q_b: _unit_vec(0.98, 0.199),
+                    # 精确命中老卡后，同句第二条仍应看到老卡并触发对齐
+                    q_c: _unit_vec(0.05, 0.9987),
+                },
+                response={
+                    "relation": "EXISTING_CONTAINS_NEW",
+                    "matched_ids": [existing_old],
+                    "residual_questions": [],
+                    "reason": "老胖卡包含新原子卡",
+                },
+            )
+            merger = Merger(conn, client, self._settings())
+            report = FetchReport()
+            mentions = [
+                {"unit_no": 0, "raw_question": raw_new, "question": q_a, "module": None, "context": None},
+                {"unit_no": 0, "raw_question": raw_new, "question": q_b, "module": None, "context": None},
+                {"unit_no": 0, "raw_question": raw_old, "question": "Redis 持久化机制及如何选择？", "module": None, "context": None},
+                {"unit_no": 0, "raw_question": raw_old, "question": q_c, "module": None, "context": None},
+            ]
+            items = _store_mentions(conn, merger, self.post_id, group, self.gid, mentions, report)
+            self.assertEqual([item["action"] for item in items], ["created", "created", "attached", "candidate"])
+            cands = conn.execute(
+                "SELECT left_kp_id, right_kp_id, relation FROM dup_candidate"
+            ).fetchall()
+            # 只有 q_c 与既有老卡产生候选，q_a 与 q_b 绝不互撞
+            self.assertEqual(len(cands), 1)
+            self.assertEqual(cands[0]["left_kp_id"], existing_old)
+            self.assertEqual(cands[0]["relation"], "existing_contains_new")
+
+    def test_store_mentions_exact_duplicate_within_same_raw_still_dedups(self):
+        with closing(db.connect()) as conn, conn:
+            group = conn.execute("SELECT * FROM module WHERE id = ?", (self.gid,)).fetchone()
+            raw = "什么是 AQS？"
+            q = "AQS 的原理是什么？"
+            client = _AlignFakeClient({q: _unit_vec(1.0, 0.0)})
+            merger = Merger(conn, client, self._settings())
+            report = FetchReport()
+            items = _store_mentions(
+                conn,
+                merger,
+                self.post_id,
+                group,
+                self.gid,
+                [
+                    {"unit_no": 0, "raw_question": raw, "question": q, "module": None, "context": None},
+                    {"unit_no": 0, "raw_question": raw, "question": q, "module": None, "context": None},
+                ],
+                report,
+            )
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["action"], "created")
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM mention WHERE post_id = ?", (self.post_id,)).fetchone()[0],
+                1,
+            )
+
+    def test_merger_exclude_kp_ids_skips_alias_vector_hit(self):
+        with closing(db.connect()) as conn, conn:
+            sibling_id = self._insert_card(conn, "兄弟卡A", _unit_vec(1.0, 0.0))
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, embed_dim, embedding, created_at, match_mode) "
+                "VALUES(?, '兄弟卡A别名', '兄弟卡a别名', ?, ?, ?, ?, 'full')",
+                (sibling_id, self.gid, DIM, _pack(_unit_vec(0.99, 0.141)), TS),
+            )
+            m1 = self._insert_mention(conn, "原话", 1)
+            client = _AlignFakeClient({"兄弟卡B": _unit_vec(0.99, 0.141)})
+            merger = Merger(conn, client, self._settings())
+            action, _ = merger.resolve(
+                "兄弟卡B", None, m1, self.gid, exclude_kp_ids={sibling_id}
+            )
+            self.assertEqual(action, "created")
+            self.assertEqual(client.chat_calls, 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 0)
 
 
 if __name__ == "__main__":

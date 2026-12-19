@@ -403,6 +403,7 @@ def _store_mentions(
 ) -> list[dict]:
     items: list[dict] = []
     seq_by_raw: dict[tuple[int, str], int] = {}
+    new_kps_by_seq: dict[tuple[int, str], set[int]] = {}
     next_seq = 1
     for item in mentions:
         unit_no = int(item.get("unit_no") or 0)
@@ -438,9 +439,17 @@ def _store_mentions(
                 ),
             )
             mention_id = int(cursor.lastrowid)
+        # 同一原话本轮刚新建的兄弟原子卡跳过向量互撞；命中既有老卡的 attached 不排除，
+        # 避免漏掉「后续原子卡 vs 老胖卡」的包含检测。精确匹配仍保持生效以便自然去重。
         action, kp_id = merger.resolve(
-            item["question"], module_id, mention_id, group_id
+            item["question"],
+            module_id,
+            mention_id,
+            group_id,
+            exclude_kp_ids=new_kps_by_seq.get(seq_key, ()),
         )
+        if action in ("created", "candidate") and kp_id is not None:
+            new_kps_by_seq.setdefault(seq_key, set()).add(int(kp_id))
         if kp_id is not None:
             dup_link = conn.execute(
                 "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? "

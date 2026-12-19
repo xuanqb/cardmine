@@ -442,6 +442,7 @@ class Merger:
         module_id: int | None,
         mention_id: int,
         group_id: int | None = None,
+        exclude_kp_ids: set[int] | frozenset[int] | tuple[int, ...] = (),
     ) -> tuple[str, int | None]:
         norm = normalize_front(front)
         row = self.conn.execute(
@@ -474,12 +475,13 @@ class Merger:
             action, kp_id, _ = self._create(front, module_id, vector, group_id)
             return action, kp_id
 
+        exclude_set = {int(kid) for kid in exclude_kp_ids}
         kp_status: dict[int, str] = {}
         kp_fronts: dict[int, str] = {}
         direct_scores: dict[int, float] = {}
         merged_hits: dict[int, dict] = {}
         for kp_id, score in hits:
-            if score < self.low:
+            if score < self.low or int(kp_id) in exclude_set:
                 continue
             kp = self.conn.execute(
                 "SELECT id, front_md, module_id, group_id, status FROM knowledge_point "
@@ -513,7 +515,7 @@ class Merger:
             if score < self.low:
                 continue
             owner = aliases.resolve_owner(self.conn, alias_row["owner_kp_id"])
-            if owner is None or alias_row["group_id"] != group_id:
+            if owner is None or int(owner) in exclude_set or alias_row["group_id"] != group_id:
                 continue
             status = kp_status.get(owner)
             primary_front = kp_fronts.get(owner)
