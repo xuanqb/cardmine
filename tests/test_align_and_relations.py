@@ -219,6 +219,26 @@ class AlignAndRelationsIntegrationTest(unittest.TestCase):
             self.assertEqual(action2, "created")
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 1)
 
+    def test_merger_existing_contains_new_silently_attaches_without_candidate_or_alias(self):
+        with closing(db.connect()) as conn, conn:
+            k1 = self._insert_card(conn, "什么是数据库的主从延迟，如何解决？", _unit_vec(1.0, 0.0))
+            q = "MySQL 主从延迟如何解决？"
+            m1 = self._insert_mention(conn, q, 1)
+            client = _AlignFakeClient(
+                {q: _unit_vec(0.98, 0.199)},
+                response={
+                    "relation": "EXISTING_CONTAINS_NEW",
+                    "matched_ids": [k1],
+                    "residual_questions": [],
+                    "reason": "已有卡已覆盖解决方法",
+                },
+            )
+            merger = Merger(conn, client, self._settings())
+            action, kp_id = merger.resolve(q, None, m1, self.gid)
+            self.assertEqual((action, kp_id), ("attached", k1))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM kp_alias").fetchone()[0], 0)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 0)
+
     def test_attach_and_split_action_and_undo_never_writes_compound_alias(self):
         with closing(db.connect()) as conn, conn:
             left_id = self._insert_card(conn, "Spring AOP 的实现原理是什么？")
@@ -371,10 +391,10 @@ class AlignAndRelationsIntegrationTest(unittest.TestCase):
                     q_c: _unit_vec(0.05, 0.9987),
                 },
                 response={
-                    "relation": "EXISTING_CONTAINS_NEW",
+                    "relation": "NEW_CONTAINS_EXISTING",
                     "matched_ids": [existing_old],
-                    "residual_questions": [],
-                    "reason": "老胖卡包含新原子卡",
+                    "residual_questions": ["Redis 淘汰策略有哪些？"],
+                    "reason": "新问句含老卡并多出淘汰策略",
                 },
             )
             merger = Merger(conn, client, self._settings())
@@ -393,7 +413,7 @@ class AlignAndRelationsIntegrationTest(unittest.TestCase):
             # 只有 q_c 与既有老卡产生候选，q_a 与 q_b 绝不互撞
             self.assertEqual(len(cands), 1)
             self.assertEqual(cands[0]["left_kp_id"], existing_old)
-            self.assertEqual(cands[0]["relation"], "existing_contains_new")
+            self.assertEqual(cands[0]["relation"], "new_contains_existing")
 
     def test_store_mentions_exact_duplicate_within_same_raw_still_dedups(self):
         with closing(db.connect()) as conn, conn:

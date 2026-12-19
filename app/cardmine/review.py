@@ -1619,19 +1619,16 @@ def _scan(
                 if pair in created_pairs:
                     continue
                 _notify(progress, "别名复核", index - 1, len(alias_shortlist))
-                if is_alias_suspect(sim_p, score):
-                    reason_text = format_suspect_reason(alias_front, score, sim_p or 0.0)
-                else:
-                    try:
-                        # 传主卡正面而非别名，防止脏别名误导复核
-                        same, reason = _verify_same(client, fronts[active_id], fronts[owner_id])
-                    except AIError as exc:
-                        errors.append(f"alias {owner_id}-{active_id}: {exc}")
-                        continue
-                    alias_reviewed += 1
-                    if not same or pair in created_pairs:
-                        continue
-                    reason_text = f"{reason or f'相似度 {score:.2f}'}（与已合并来源「{alias_front[:60]}」相似）"
+                try:
+                    # 即使命中疑似脏别名也传主卡正面复核，避免误报直接进人工队列
+                    same, reason = _verify_same(client, fronts[active_id], fronts[owner_id])
+                except AIError as exc:
+                    errors.append(f"alias {owner_id}-{active_id}: {exc}")
+                    continue
+                alias_reviewed += 1
+                if not same or pair in created_pairs:
+                    continue
+                reason_text = f"{reason or f'相似度 {score:.2f}'}（与已合并来源「{alias_front[:60]}」相似）"
                 conn.execute(
                     "INSERT INTO dup_candidate"
                     "(left_kp_id, right_kp_id, mention_id, score, reason, "

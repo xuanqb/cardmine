@@ -295,18 +295,18 @@ class AliasQualityIntegrationTest(unittest.TestCase):
         self.assertFalse(any("--opt" in e for e in errors))
         self.assertTrue(any("root :: .button-link" in e for e in errors))
 
-    def test_merger_anchor_skips_llm_when_suspect_and_uses_primary_front(self):
+    def test_merger_anchor_verifies_suspect_with_primary_front(self):
         primary_vec = _unit_vec(1.0, 0.0)
         alias_vec = _unit_vec(0.5, 0.866)
         query_suspect = _unit_vec(0.52, 0.854)  # 与别名 ~0.999，与主卡 ~0.52 (< 0.80)
         query_ok = _unit_vec(0.95, 0.312)  # 与主卡 ~0.95 (>= 0.86)
         with closing(db.connect()) as conn, conn:
             kp_id = self._insert_card(conn, "主卡问题A", primary_vec)
-            alias_id = conn.execute(
+            conn.execute(
                 "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, match_mode, embed_dim, embedding, created_at) "
                 "VALUES(?, '脏别名B', '脏别名B', ?, 'full', ?, ?, ?)",
                 (kp_id, self.gid, DIM, _pack(alias_vec), TS),
-            ).lastrowid
+            )
             m1 = conn.execute(
                 "INSERT INTO mention(post_id, unit_no, seq, raw_text, status, created_at) VALUES(?, 0, 1, '查询X', 'pending', ?)",
                 (self.post_id, TS),
@@ -315,7 +315,8 @@ class AliasQualityIntegrationTest(unittest.TestCase):
                 "INSERT INTO mention(post_id, unit_no, seq, raw_text, status, created_at) VALUES(?, 0, 2, '查询Y', 'pending', ?)",
                 (self.post_id, TS),
             ).lastrowid
-            client = _FakeAIClient({"查询X": query_suspect, "查询Y": query_ok}, same=True)
+            # suspect 也交由 LLM 对着主卡正面判定；判为不同问题时直接建新卡，不进审核队列
+            client = _FakeAIClient({"查询X": query_suspect, "查询Y": query_ok}, same=False)
             settings = {
                 "dup_high_threshold": 0.90,
                 "dup_low_threshold": 0.75,
@@ -323,33 +324,29 @@ class AliasQualityIntegrationTest(unittest.TestCase):
             }
             merger = Merger(conn, client, settings)
             action1, _ = merger.resolve("查询X", None, m1, self.gid)
-            self.assertEqual(action1, "candidate")
-            # suspect 直接跳过 _verify_same，不烧 LLM
-            self.assertEqual(client.chat_calls, 0)
-            cand = conn.execute(
-                "SELECT trigger_alias_id, sim_primary, sim_alias, reason FROM dup_candidate"
-            ).fetchone()
-            self.assertEqual(cand["trigger_alias_id"], alias_id)
-            self.assertLess(cand["sim_primary"], 0.80)
-            self.assertGreater(cand["sim_alias"], 0.99)
-            self.assertIn("疑似别名污染", cand["reason"])
-
-            # 非 suspect 命中别名时，传给 LLM 的必须是主卡正面而非脏别名
-            action2, got2 = merger.resolve("查询Y", None, m2, self.gid)
-            self.assertEqual((action2, got2), ("attached", kp_id))
+            self.assertEqual(action1, "created")
             self.assertEqual(client.chat_calls, 1)
             self.assertIn("主卡问题A", client.chat_users[0])
             self.assertNotIn("脏别名B", client.chat_users[0])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 0)
 
-    def test_scan_verify_skips_llm_for_suspect_and_uses_primary_front(self):
+            # LLM 判等价时直接挂靠
+            client.same = True
+            action2, got2 = merger.resolve("查询Y", None, m2, self.gid)
+            self.assertEqual((action2, got2), ("attached", kp_id))
+            self.assertEqual(client.chat_calls, 2)
+            self.assertIn("主卡问题A", client.chat_users[1])
+            self.assertNotIn("脏别名B", client.chat_users[1])
+
+    def test_scan_verify_uses_primary_front_for_suspect(self):
         with closing(db.connect()) as conn, conn:
             left_id = self._insert_card(conn, "主卡L", _unit_vec(1.0, 0.0))
             _right_id = self._insert_card(conn, "新卡R", _unit_vec(0.52, 0.854))
-            alias_id = conn.execute(
+            conn.execute(
                 "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, match_mode, embed_dim, embedding, created_at) "
                 "VALUES(?, '污染别名', '污染别名', ?, 'full', ?, ?, ?)",
                 (left_id, self.gid, DIM, _pack(_unit_vec(0.5, 0.866)), TS),
-            ).lastrowid
+            )
 
         settings = {
             "ai_base_url": "https://example.com/v1",
@@ -363,18 +360,15 @@ class AliasQualityIntegrationTest(unittest.TestCase):
             "dup_low_threshold": 0.80,
             "dup_vector_threshold": 0.85,
         }
-        with patch("cardmine.review._verify_same") as mock_verify:
+        with patch("cardmine.review._verify_same", return_value=(False, "主卡不同")) as mock_verify:
             report = review.scan(settings, mode="verify")
-        mock_verify.assert_not_called()
-        self.assertEqual(report["alias_candidates"], 1)
-        self.assertEqual(report["alias_reviewed"], 0)
+        mock_verify.assert_called_once()
+        # 第 2、3 个参数必须是新卡正面与主卡正面，而非污染别名
+        self.assertEqual(mock_verify.call_args[0][1:], ("新卡R", "主卡L"))
+        self.assertEqual(report["alias_reviewed"], 1)
+        self.assertEqual(report["alias_candidates"], 0)
         with closing(db.connect()) as conn:
-            cand = conn.execute(
-                "SELECT trigger_alias_id, sim_primary, sim_alias, reason FROM dup_candidate"
-            ).fetchone()
-            self.assertEqual(cand["trigger_alias_id"], alias_id)
-            self.assertLess(cand["sim_primary"], 0.80)
-            self.assertIn("疑似别名污染", cand["reason"])
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 0)
 
     def test_mention_count_dedups_by_post_and_unit_no(self):
         with closing(db.connect()) as conn, conn:

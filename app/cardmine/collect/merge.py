@@ -546,7 +546,6 @@ class Merger:
             merged_hits.values(), key=lambda item: item["score"], reverse=True
         )[:MAX_ALIGN_CANDIDATES]
 
-        clean_hits: list[dict] = []
         suspect_hits: list[dict] = []
         for hit in top_hits:
             score = hit["score"]
@@ -564,38 +563,18 @@ class Merger:
                         hit["alias_front"] or "", score, sim_primary or 0.0
                     )
                     suspect_hits.append(hit)
-                    continue
             else:
                 hit["sim_primary"] = score
                 hit["sim_alias"] = None
-            clean_hits.append(hit)
 
-        # 最高分本身命中疑似别名污染：直接跳过 LLM 并记录 trigger_alias_id 供审核一键降级
-        if top_hits and top_hits[0] in suspect_hits and top_hits[0]["score"] >= self.high:
-            lead = top_hits[0]
-            if not lead["archived"]:
-                return self._insert_candidate(
-                    front=front,
-                    module_id=module_id,
-                    vector=vector,
-                    group_id=group_id,
-                    left_kp_id=lead["kp_id"],
-                    mention_id=mention_id,
-                    score=lead["score"],
-                    reason=lead["suspect_reason"],
-                    trigger_alias_id=lead["alias_id"],
-                    sim_primary=lead["sim_primary"],
-                    sim_alias=lead["sim_alias"],
-                    relation="alias_suspect",
-                )
-
-        if clean_hits and clean_hits[0]["score"] >= self.high and self.client.configured:
-            hit_map = {item["kp_id"]: item for item in clean_hits}
+        # 疑似别名命中也交由 LLM 基于主卡正面复核，避免真同义问法直接甩进人工审核
+        if top_hits and top_hits[0]["score"] >= self.high and self.client.configured:
+            hit_map = {item["kp_id"]: item for item in top_hits}
             try:
-                aligned = align_question(self.client, front, clean_hits)
+                aligned = align_question(self.client, front, top_hits)
             except AIError as exc:
                 fallback = next(
-                    (item for item in clean_hits if not item["archived"]), None
+                    (item for item in top_hits if not item["archived"]), None
                 )
                 if fallback is None:
                     action, kp_id, _ = self._create(front, module_id, vector, group_id)
@@ -617,6 +596,7 @@ class Merger:
                     trigger_alias_id=fallback["alias_id"],
                     sim_primary=fallback["sim_primary"],
                     sim_alias=fallback["sim_alias"],
+                    relation="alias_suspect" if fallback in suspect_hits else None,
                 )
 
             relation = aligned["relation"]
@@ -674,30 +654,8 @@ class Merger:
                 )
 
             if relation == "EXISTING_CONTAINS_NEW" and matched_ids:
-                lead = hit_map[matched_ids[0]]
-                if lead["archived"]:
-                    action, kp_id, _ = self._create(front, module_id, vector, group_id)
-                    return action, kp_id
-                reason = (
-                    f"与已合并来源「{(lead['alias_front'] or '')[:60]}」相似度 {lead['score']:.2f}；{ai_reason}"
-                    if lead["alias"] and ai_reason
-                    else (ai_reason or "已有卡范围覆盖当前新问题")
-                )
-                return self._insert_candidate(
-                    front=front,
-                    module_id=module_id,
-                    vector=vector,
-                    group_id=group_id,
-                    left_kp_id=lead["kp_id"],
-                    mention_id=mention_id,
-                    score=lead["score"],
-                    reason=reason,
-                    trigger_alias_id=lead["alias_id"],
-                    sim_primary=lead["sim_primary"],
-                    sim_alias=lead["sim_alias"],
-                    relation="existing_contains_new",
-                    matched_kp_ids=[lead["kp_id"]],
-                )
+                # 已有卡已覆盖当前新问句：静默挂靠累计出现次数，不建新卡、不进审核队列、不写向量别名
+                return "attached", matched_ids[0]
 
             # DISTINCT：明确不相关/独立考点，直接建新卡，不制造噪声候选
             action, kp_id, _ = self._create(front, module_id, vector, group_id)
