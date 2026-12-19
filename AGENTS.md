@@ -1,7 +1,7 @@
 # cardmine
 
 - 领域术语见 [GLOSSARY.md](GLOSSARY.md)，架构决策见 [docs/adr/](docs/adr/)，审查标准见 [CODING_STANDARDS.md](CODING_STANDARDS.md)，部署与本地启动见 [README.md](README.md)。
-- 检查：`scripts/check.sh`（单测 + 前端）；提交钩子：`git config core.hooksPath .githooks`。
+- 检查：`scripts/check.sh`（单测 + 前端）；提交钩子：`git config core.hooksPath .githooks`。迭代期只跑相关单测，`.githooks/pre-commit` 会自动跑全量检查，无需提交前再手动双跑。
 - 关键模块导航：
   - `app/cardmine/db.py`、`app/cardmine/migrations/`：SQLite WAL 与按 `PRAGMA user_version` 递增的 SQL 迁移；本地运行数据在 `data/cardmine.db`。
   - `app/cardmine/collect/`：`chunk.py`（分块）→ `extract.py`（AI 切题）→ `merge.py`（精确/向量去重）→ `service.py`（入库编排）；`manual://` 占位来源见 [ADR-0010](docs/adr/0010-manual-post-import.md)。
@@ -9,6 +9,7 @@
   - `app/cardmine/anki/`：多目标对等同步与 AnkiConnect 集成。
   - `app/cardmine/ai/`：LLM 客户端、AI 答案生成与多轮对话线程。
   - `app/cardmine/api/` 与 `app/web/`：FastAPI 接口与无构建原生 HTML/JS 页面。
+  - `scripts/`：`sync_prod_db.py`（SSH 拉取生产快照，目标读 `.env` 的 `CARDMINE_PROD_SSH`）与 `audit_aliases.py`（别名 `match_mode` 清洗，默认 `--dry-run`）。生产库挂载为容器 `/data/cardmine.db`；宿主机 `python3` 为 3.11，导入 `app/` 的运维脚本优先走 `docker exec cardmine-app python3`。
 
 ## Agent skills
 

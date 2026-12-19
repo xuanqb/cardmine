@@ -1,7 +1,8 @@
-# ruff 配置。由 scripts/check.sh 调用，检查范围是 app/ 与 tests/。
+# ruff 配置。由 scripts/check.sh 调用，检查范围是 app/、tests/ 与 scripts/。
 # 规则集刻意保持在 E/F 基线：面板式目录一旦跑上规则包，存量噪声会淹没真问题。
+# target-version 取 py311：NAS 宿主机直接跑 scripts/ 为 Python 3.11，容器运行在 3.12。
 [tool.ruff]
-target-version = "py312"
+target-version = "py311"
 line-length = 88
 
 [tool.ruff.lint]
