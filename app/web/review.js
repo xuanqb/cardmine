@@ -123,32 +123,6 @@ function cardPane(item, side, chosen) {
   return pane;
 }
 
-function candidateActions(item) {
-  const actions = document.createElement("div");
-  actions.className = "candidate-actions";
-
-  const merge = document.createElement("button");
-  merge.type = "button";
-  merge.textContent = item.mention_id ? "合并为变体" : "合并两张卡";
-  merge.addEventListener("click", () => resolveOne(item.id, "merge"));
-
-  const keep = document.createElement("button");
-  keep.type = "button";
-  keep.className = "ghost";
-  keep.textContent = "保持独立";
-  keep.title = "标记为不同问题；两张卡片的正面不变时，后续全库扫描不再提示";
-  keep.addEventListener("click", () => resolveOne(item.id, "keep"));
-
-  const ignore = document.createElement("button");
-  ignore.type = "button";
-  ignore.className = "ghost";
-  ignore.textContent = item.mention_id ? "忽略该问题" : "忽略";
-  ignore.addEventListener("click", () => resolveOne(item.id, "ignore"));
-
-  actions.append(merge, keep, ignore);
-  return actions;
-}
-
 function keepSideControl(item, leftPane, rightPane) {
   const row = document.createElement("div");
   row.className = "keep-side";
@@ -329,18 +303,17 @@ function renderCandidate(item) {
   const anchorNote = relUI.renderAnchorNote(item);
   if (anchorNote) card.append(anchorNote);
   if (item.status === "pending") {
-    const relPanel = relUI.renderRelationPanel(item, {
-      resolveOne,
-      runAction: runRelationAction,
-    });
+    const callbacks = { resolveOne, runAction: runRelationAction };
+    const relPanel = relUI.renderRelationPanel(item, callbacks);
     if (relPanel) {
       card.append(relPanel);
     } else {
       card.append(keepSideControl(item, leftPane, rightPane));
-      if ((item.left_back || "").trim() && (item.right_back || "").trim()) {
+      if ((item.left_back || "").trim() && (item.right_back || "").trim())
         card.append(backModeControl(item));
-      }
-      card.append(candidateActions(item));
+      const demoteToggle = relUI.renderDemoteCheckbox(item);
+      if (demoteToggle) card.append(demoteToggle);
+      card.append(relUI.renderDefaultActions(item, callbacks));
     }
   }
   return card;
@@ -441,6 +414,13 @@ async function loadCandidates() {
   }
 }
 
+function clearCandidateState(id) {
+  selected.delete(id);
+  keepSide.delete(id);
+  backMode.delete(id);
+  relUI.clearDemoteAlias(id);
+}
+
 async function runRelationAction(candidateId, url, body, okMessage) {
   if (busy) return;
   busy = true;
@@ -451,9 +431,7 @@ async function runRelationAction(candidateId, url, body, okMessage) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
     });
-    selected.delete(candidateId);
-    keepSide.delete(candidateId);
-    backMode.delete(candidateId);
+    clearCandidateState(candidateId);
     showToast(okMessage);
     actionState.page = 1;
     await Promise.all([loadCandidates(), loadActions()]);
@@ -482,9 +460,7 @@ async function resolveOne(candidateId, action) {
         }),
       },
     );
-    selected.delete(candidateId);
-    keepSide.delete(candidateId);
-    backMode.delete(candidateId);
+    clearCandidateState(candidateId);
     const label = ACTION_LABEL[action] || "处理";
     const deletedCount = (result.deleted_notes || []).length;
     const noteErrors = result.note_delete_errors || [];

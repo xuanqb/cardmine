@@ -1,4 +1,4 @@
-/* 审核页关系标签与专项动作（挂靠拆差集 / 保持独立并降级别名 / 仅精确静默吸收）。 */
+/* 审核页关系标签与专项动作（拆出并关联 / 停用旧别名）。 */
 (function attachReviewRelations() {
   const RELATION_META = {
     equivalent: { label: "等价确认", className: "candidate-tag ai" },
@@ -11,7 +11,7 @@
       className: "candidate-tag warn",
     },
     alias_suspect: {
-      label: "疑似别名污染",
+      label: "旧别名匹配",
       className: "candidate-tag warn",
     },
   };
@@ -34,6 +34,24 @@
     return tag;
   }
 
+  const demoteAlias = new Map();
+
+  function isAliasSuspect(item) {
+    return (
+      effectiveRelation(item) === "alias_suspect" &&
+      Boolean(item.trigger_alias_id)
+    );
+  }
+
+  function shouldDemoteAlias(item) {
+    if (!isAliasSuspect(item)) return false;
+    return demoteAlias.has(item.id) ? demoteAlias.get(item.id) : true;
+  }
+
+  function clearDemoteAlias(candidateId) {
+    demoteAlias.delete(candidateId);
+  }
+
   function renderAnchorNote(item) {
     if (!item.trigger_alias_id) return null;
     if (item.sim_primary === null || item.sim_primary === undefined)
@@ -49,8 +67,66 @@
     const aliasText = item.trigger_alias_front
       ? `「${item.trigger_alias_front}」`
       : `#${item.trigger_alias_id}`;
-    note.textContent = `触发别名 ${aliasText} 相似度 ${sa}，但与主卡正面仅 ${sp}%`;
+    note.textContent = `通过旧别名 ${aliasText} 匹配（与别名相似度 ${sa}，与主卡仅 ${sp}%）`;
     return note;
+  }
+
+  function renderDemoteCheckbox(item) {
+    if (!isAliasSuspect(item)) return null;
+    const label = document.createElement("label");
+    label.className = "relation-demote-toggle";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = shouldDemoteAlias(item);
+    input.addEventListener("change", () =>
+      demoteAlias.set(item.id, input.checked),
+    );
+    const text = document.createElement("span");
+    text.textContent =
+      "同时停用该旧别名（点「保持独立」时生效，之后不再用它自动匹配）";
+    label.append(input, text);
+    return label;
+  }
+
+  function renderDefaultActions(item, callbacks) {
+    const actions = document.createElement("div");
+    actions.className = "candidate-actions";
+
+    const merge = document.createElement("button");
+    merge.type = "button";
+    merge.textContent = "合并";
+    merge.addEventListener("click", () =>
+      callbacks.resolveOne(item.id, "merge"),
+    );
+
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "ghost";
+    keep.textContent = "保持独立";
+    keep.title = "标记为不同问题；两张卡片的正面不变时，后续全库扫描不再提示";
+    keep.addEventListener("click", () => {
+      if (shouldDemoteAlias(item)) {
+        callbacks.runAction(
+          item.id,
+          `/api/dup-candidates/${item.id}/keep-demote-alias`,
+          {},
+          "已保持独立并停用旧别名",
+        );
+        return;
+      }
+      callbacks.resolveOne(item.id, "keep");
+    });
+
+    const ignore = document.createElement("button");
+    ignore.type = "button";
+    ignore.className = "ghost";
+    ignore.textContent = "忽略";
+    ignore.addEventListener("click", () =>
+      callbacks.resolveOne(item.id, "ignore"),
+    );
+
+    actions.append(merge, keep, ignore);
+    return actions;
   }
 
   function renderRelationPanel(item, callbacks) {
@@ -62,7 +138,7 @@
       const label = document.createElement("p");
       label.className = "relation-panel-label";
       const targetCount = (item.matched_kp_ids || []).length || 1;
-      label.textContent = `挂靠到已有 ${targetCount} 张卡，并按以下行拆出差集新卡（每行 1 题，可微调或留空）：`;
+      label.textContent = `已有 ${targetCount} 张卡覆盖了部分内容；下面每行是还要新建的题（可修改或留空）：`;
 
       const textarea = document.createElement("textarea");
       textarea.className = "relation-residuals";
@@ -74,7 +150,7 @@
 
       const primary = document.createElement("button");
       primary.type = "button";
-      primary.textContent = "挂靠并拆出差集";
+      primary.textContent = "拆出并关联";
       primary.addEventListener("click", () => {
         const residuals = textarea.value
           .split("\n")
@@ -87,7 +163,7 @@
             residual_questions: residuals,
             target_kp_ids: item.matched_kp_ids || [item.left_kp_id],
           },
-          "已挂靠并拆出差集",
+          "已拆出并关联",
         );
       });
 
@@ -102,7 +178,7 @@
       const ignore = document.createElement("button");
       ignore.type = "button";
       ignore.className = "ghost";
-      ignore.textContent = "忽略该问题";
+      ignore.textContent = "忽略";
       ignore.addEventListener("click", () =>
         callbacks.resolveOne(item.id, "ignore"),
       );
@@ -119,8 +195,8 @@
       const hint = document.createElement("p");
       hint.className = "relation-panel-label";
       hint.textContent = item.left_has_anki
-        ? "左侧旧卡已推送 Anki，不能拆卡。独立子考点建议保持独立；纯子集可仅精确静默吸收。"
-        : "左侧旧卡尚未推送 Anki，建议前往左卡拆卡，避免复合卡继续污染。";
+        ? "左侧旧卡已推送 Anki，暂不可拆卡。"
+        : "左侧旧卡尚未推送 Anki，可先去左卡拆开。";
 
       const actions = document.createElement("div");
       actions.className = "candidate-actions";
@@ -133,29 +209,15 @@
           callbacks.resolveOne(item.id, "keep"),
         );
 
-        const absorb = document.createElement("button");
-        absorb.type = "button";
-        absorb.className = "ghost";
-        absorb.textContent = "静默吸收（仅精确）";
-        absorb.title = "仅以 exact_only 别名吸收，不参与向量召回";
-        absorb.addEventListener("click", () =>
-          callbacks.runAction(
-            item.id,
-            `/api/dup-candidates/${item.id}/absorb-exact-only`,
-            {},
-            "已按仅精确模式吸收",
-          ),
-        );
-
         const ignore = document.createElement("button");
         ignore.type = "button";
         ignore.className = "ghost";
-        ignore.textContent = "忽略该问题";
+        ignore.textContent = "忽略";
         ignore.addEventListener("click", () =>
           callbacks.resolveOne(item.id, "ignore"),
         );
 
-        actions.append(keep, absorb, ignore);
+        actions.append(keep, ignore);
       } else {
         const splitLink = document.createElement("a");
         splitLink.className = "relation-primary-link";
@@ -173,7 +235,7 @@
         const ignore = document.createElement("button");
         ignore.type = "button";
         ignore.className = "ghost";
-        ignore.textContent = "忽略该问题";
+        ignore.textContent = "忽略";
         ignore.addEventListener("click", () =>
           callbacks.resolveOne(item.id, "ignore"),
         );
@@ -185,52 +247,14 @@
       return wrap;
     }
 
-    if (rel === "alias_suspect" && item.trigger_alias_id) {
-      const actions = document.createElement("div");
-      actions.className = "candidate-actions";
-
-      const demote = document.createElement("button");
-      demote.type = "button";
-      demote.textContent = "保持独立并降级别名";
-      demote.title =
-        "把触发本次误召回的别名降级为 audit_only，退出所有自动去重";
-      demote.addEventListener("click", () =>
-        callbacks.runAction(
-          item.id,
-          `/api/dup-candidates/${item.id}/keep-demote-alias`,
-          {},
-          "已保持独立并降级污染别名",
-        ),
-      );
-
-      const keep = document.createElement("button");
-      keep.type = "button";
-      keep.className = "ghost";
-      keep.textContent = "仅保持独立";
-      keep.addEventListener("click", () =>
-        callbacks.resolveOne(item.id, "keep"),
-      );
-
-      const merge = document.createElement("button");
-      merge.type = "button";
-      merge.className = "ghost";
-      merge.textContent = "仍要合并";
-      merge.addEventListener("click", () =>
-        callbacks.resolveOne(item.id, "merge"),
-      );
-
-      actions.append(demote, keep, merge);
-      return actions;
-    }
-
     return null;
   }
 
   window.cmReviewRelations = {
     ACTION_LABELS: {
-      attach_and_split: "挂靠拆差集",
-      keep_and_demote_alias: "独立并降级别名",
-      absorb_exact_only: "仅精确吸收",
+      attach_and_split: "拆出并关联",
+      keep_and_demote_alias: "保持独立并停用别名",
+      absorb_exact_only: "静默吸收（旧）",
     },
     badge(text, className) {
       const span = document.createElement("span");
@@ -275,8 +299,13 @@
       }
       return { aiStatus: "done", text: withAlias(text) };
     },
+    isAliasSuspect,
+    shouldDemoteAlias,
+    clearDemoteAlias,
     renderRelationBadge,
     renderAnchorNote,
+    renderDemoteCheckbox,
+    renderDefaultActions,
     renderRelationPanel,
   };
 })();

@@ -5134,3 +5134,17 @@ button.mention-locate {
 .relation-primary-link:hover {
   background: var(--btn-primary-hover);
 }
+
+.relation-demote-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.relation-demote-toggle input {
+  margin: 0;
+}
