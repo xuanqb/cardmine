@@ -601,6 +601,26 @@ def _infer_survivor(
     return None
 
 
+HISTORY_BACKFILL_KEY = "aliases_history_backfilled"
+
+
+def ensure_history_backfilled(conn) -> int:
+    """启动时仅在未完成过历史回填时执行一次 backfill_history，避免每次重启全表扫描。"""
+    row = conn.execute(
+        "SELECT value FROM setting WHERE key = ?", (HISTORY_BACKFILL_KEY,)
+    ).fetchone()
+    if row is not None and row[0] == "1":
+        return 0
+    total = backfill_history(conn)
+    conn.execute(
+        "INSERT INTO setting(key, value) VALUES(?, '1') "
+        "ON CONFLICT(key) DO UPDATE SET value = '1'",
+        (HISTORY_BACKFILL_KEY,),
+    )
+    conn.commit()
+    return total
+
+
 def backfill_history(conn) -> int:
     """从历史合并记录补出别名和合并链，可重复执行。"""
     rows = conn.execute(

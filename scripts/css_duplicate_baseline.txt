@@ -1,0 +1,17 @@
+# 存量 CSS 重复选择器基线：由 scripts/check_css.py --write-baseline 生成，请勿手工修改。
+# 新增同名选择器会直接阻断提交，避免误覆盖全局共享类（如 .button-link）。
+root :: * 2
+root :: .CodeMirror 2
+root :: .data-table th 2
+root :: .field textarea 2
+root :: .markdown-body h1 2
+root :: .markdown-body h2 2
+root :: .markdown-body h3 2
+root :: .markdown-body th 2
+root :: .matrix-table tbody th 2
+root :: .media-modal 2
+root :: .preview-pane .markdown-body 2
+root :: .sidebar-close 2
+root :: .split-back 2
+root :: .target-more > summary 2
+root :: .tree-row.menu-open button.tree-actions 2

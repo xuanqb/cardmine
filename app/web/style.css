@@ -5082,7 +5082,7 @@ button.mention-locate {
 /* 审核页关系面板与主卡锚定提示 */
 .candidate-anchor-note {
   margin: 6px 0 0;
-  color: var(--warning-text, #92400e);
+  color: var(--warning);
   font-size: 12.5px;
 }
 

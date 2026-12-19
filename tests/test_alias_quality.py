@@ -266,6 +266,35 @@ class AliasQualityIntegrationTest(unittest.TestCase):
                 aliases.backfill_history(conn)
             mock_read.assert_not_called()
 
+    def test_ensure_history_backfilled_runs_once(self):
+        with closing(db.connect()) as conn:
+            with patch("cardmine.aliases.backfill_history", return_value=3) as mock_bf:
+                self.assertEqual(aliases.ensure_history_backfilled(conn), 3)
+                self.assertEqual(mock_bf.call_count, 1)
+                self.assertEqual(aliases.ensure_history_backfilled(conn), 0)
+                self.assertEqual(mock_bf.call_count, 1)
+
+    def test_check_css_catches_duplicate_selector_and_undefined_var(self):
+        scripts_dir = ROOT / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        import check_css  # noqa: E402
+
+        css_path = Path(self.tmpdir) / "test.css"
+        base_path = Path(self.tmpdir) / "baseline.txt"
+        base_path.write_text("", encoding="utf-8")
+        css_path.write_text(
+            ":root { --ok: #111; }\n"
+            ".button-link { color: var(--ok); }\n"
+            ".button-link { color: var(--missing); background: var(--opt, #fff); }\n"
+            "@media (prefers-color-scheme: dark) { .button-link { color: #eee; } }\n",
+            encoding="utf-8",
+        )
+        errors = check_css.find_violations(css_path, base_path)
+        self.assertTrue(any("--missing" in e for e in errors))
+        self.assertFalse(any("--opt" in e for e in errors))
+        self.assertTrue(any("root :: .button-link" in e for e in errors))
+
     def test_merger_anchor_skips_llm_when_suspect_and_uses_primary_front(self):
         primary_vec = _unit_vec(1.0, 0.0)
         alias_vec = _unit_vec(0.5, 0.866)

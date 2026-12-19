@@ -19,7 +19,7 @@ from .api import (
     settings_router,
     stats_router,
 )
-from .aliases import backfill_history
+from .aliases import ensure_history_backfilled
 from .db import connect, init_db
 from .scheduler import scheduler
 
@@ -28,7 +28,7 @@ from .scheduler import scheduler
 async def lifespan(_: FastAPI):
     init_db()
     with closing(connect()) as conn:
-        backfill_history(conn)
+        ensure_history_backfilled(conn)
     if config.SCHEDULER_ENABLED:
         scheduler.start()
     try:
