@@ -5114,16 +5114,23 @@ button.mention-locate {
   resize: vertical;
 }
 
-.button-link {
+.relation-primary-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 6px;
-  background: var(--brand);
-  color: #fff;
+  padding: 7px 13px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font: inherit;
   font-size: 13px;
   font-weight: 500;
+  line-height: 1.35;
   text-decoration: none;
+  transition: background-color 0.15s ease;
+}
+
+.relation-primary-link:hover {
+  background: var(--btn-primary-hover);
 }

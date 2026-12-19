@@ -158,7 +158,7 @@
         actions.append(keep, absorb, ignore);
       } else {
         const splitLink = document.createElement("a");
-        splitLink.className = "button-link";
+        splitLink.className = "relation-primary-link";
         splitLink.href = `/cards/${item.left_kp_id}`;
         splitLink.textContent = "去左卡拆卡";
 
