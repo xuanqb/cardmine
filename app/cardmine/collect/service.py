@@ -158,12 +158,13 @@ def _dedup_chunk_mentions(mentions: list[dict]) -> list[dict]:
         question = str(item.get("question") or "").strip()
         if len(question) < 2:
             continue
+        raw_question = str(item.get("raw_question") or question).strip() or question
         norm = normalize_front(question) or re.sub(r"\s+", "", question)
         key = (unit_no, norm)
         if key in seen:
             continue
         seen.add(key)
-        merged.append({**item, "unit_no": unit_no})
+        merged.append({**item, "question": question, "raw_question": raw_question, "unit_no": unit_no})
     return merged
 
 
@@ -401,27 +402,55 @@ def _store_mentions(
     report: FetchReport,
 ) -> list[dict]:
     items: list[dict] = []
-    for seq, item in enumerate(mentions, start=1):
+    seq_by_raw: dict[tuple[int, str], int] = {}
+    next_seq = 1
+    for item in mentions:
+        unit_no = int(item.get("unit_no") or 0)
+        raw_text = str(item.get("raw_question") or item["question"]).strip() or item["question"]
+        seq_key = (unit_no, raw_text)
+        if seq_key not in seq_by_raw:
+            seq_by_raw[seq_key] = next_seq
+            next_seq += 1
+        seq = seq_by_raw[seq_key]
         module_id = (
             ensure_module(conn, item["module"], "ai", group) if item["module"] else None
         )
-        cursor = conn.execute(
-            "INSERT INTO mention"
-            "(post_id, unit_no, seq, raw_text, context_md, status, created_at) "
-            "VALUES(?, ?, ?, ?, ?, 'pending', ?)",
-            (
-                post_id,
-                int(item.get("unit_no") or 0),
-                seq,
-                item["question"],
-                item["context"],
-                utc_now(),
-            ),
-        )
-        mention_id = cursor.lastrowid
+        # 若此前同一 raw_text 有失败遗留的 kp_id IS NULL 行，复用它避免撞唯一索引
+        existing_unattached = conn.execute(
+            "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? "
+            "AND raw_text = ? AND kp_id IS NULL",
+            (post_id, unit_no, raw_text),
+        ).fetchone()
+        if existing_unattached is not None:
+            mention_id = int(existing_unattached["id"])
+        else:
+            cursor = conn.execute(
+                "INSERT INTO mention"
+                "(post_id, unit_no, seq, raw_text, context_md, status, created_at) "
+                "VALUES(?, ?, ?, ?, ?, 'pending', ?)",
+                (
+                    post_id,
+                    unit_no,
+                    seq,
+                    raw_text,
+                    item.get("context"),
+                    utc_now(),
+                ),
+            )
+            mention_id = int(cursor.lastrowid)
         action, kp_id = merger.resolve(
             item["question"], module_id, mention_id, group_id
         )
+        if kp_id is not None:
+            dup_link = conn.execute(
+                "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? "
+                "AND raw_text = ? AND kp_id = ? AND id != ?",
+                (post_id, unit_no, raw_text, kp_id, mention_id),
+            ).fetchone()
+            if dup_link is not None:
+                # 同一原话拆出的多条原子问句最终命中同一张卡：自然去重
+                conn.execute("DELETE FROM mention WHERE id = ?", (mention_id,))
+                continue
         status = "pending" if action in ("candidate", "failed") else "attached"
         conn.execute(
             "UPDATE mention SET kp_id = ?, status = ? WHERE id = ?",
@@ -437,6 +466,7 @@ def _store_mentions(
         items.append(
             {
                 "question": item["question"],
+                "raw_question": raw_text,
                 "module": item["module"],
                 "action": action,
                 "kp_id": kp_id,

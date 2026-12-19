@@ -6,28 +6,41 @@ from ..ai import AIClient
 from ..importer.textfmt import normalize_front
 from .chunk import MAX_INPUT_CHARS, ExtractChunkSpec
 
-SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇面经正文（或切分片段）与已有模块列表，请抽取其中具备复习价值的面试问题。
+MAX_ATOMIC_PER_MENTION = 6
+
+SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇面经正文（或切分片段）与已有模块列表，请抽取其中具备复习价值的面试问题，并做「原话 → 原子考点」两层输出。
 
 规则：
 1. 只抽取面试官考察的专业问题、算法题或有参考价值的非技术面问题；过滤以下无沉淀价值内容：
    - 抒情、致谢、自述、公司评价；
    - 琐碎寒暄与个人基本情况确认（如几年级、课程分数、团队有几人、一周实习几天、开始写题、会不会写代码、反问环节等）；
    - 脱离原文就无法理解的残缺指代追问（禁止产出「上述查询」「这个事情」「你的队列」等无主语问题；若能补全上下文前提则合并进所属主问题，否则忽略）。
-2. 把口语化问题改写为规范、独立、自包含的问法，保留原意，不要编造原文没有的信息。
-3. 以「一道可一口气完整回答的面试题」为一条记录，默认保持完整不拆碎，仅在以下情况拆分：
-   - 合并保留为 1 条（不要拆碎）：
-     * 同一主题的连续追问（如「是什么 + 为什么/原理 + 怎么解决/如何优化 + 举例」）：例如「Java 有 GC 为什么还会内存泄漏？能举例吗？」→ 1 条；「缓存穿透/击穿/雪崩是什么，怎么解决？」→ 1 条；「为什么要加线程池？加之前后有什么区别？」→ 1 条；
-     * 算法题及其复杂度追问：例如「Jump Game II + 时间/空间复杂度」→ 1 条；
-     * 背景场景 + 引发的问题 + 应对方案，或对比题（「A 和 B 有什么区别」）。
-   - 仅当一行内并列多个互不相关的独立知识点时才拆成多条：
-     * 例如「synchronized、volatile、ThreadLocal 分别是什么」→ 拆成 3 条；「MySQL 存储引擎、B+ 树性质、MVCC、索引失效场景」→ 拆成 4 条。
+2. 两层输出（先留原话，再拆原子题）：
+   - raw_question：保留该处提问的完整原话或连贯追问（改写为通顺句式，保留完整语境，不要编造原文没有的信息）。
+   - atomic_questions：基于 raw_question 做指代消解与主语补全后，拆出 1–6 条**自包含、可独立作为一张闪卡**的原子问句。禁止出现「它 / 上述 / 这种情况」等未补全代词。
+3. 拆分边界（用以下两条客观测试，严禁凭「能否一口气背完」打包）：
+   - 测试 A（考点维度正交）：按 5 个正交考察维度划分——
+     (1) 概念与用途（是什么 / 解决什么问题 / 适用场景）
+     (2) 原理与实现（底层数据结构 / 执行流程 / 源码机制）
+     (3) 对比与选型（A 与 B 的区别 / 优缺点）
+     (4) 异常与边界（失效场景 / 死锁条件 / OOM 区域 / 常见坑）
+     (5) 排查与优化（如何定位 / 怎么调优 / 怎么解决）
+     * 跨越 2 个及以上维度必须拆：例如「JVM 内存区域划分、哪些区域会 OOM、如何排查」→ 拆 3 条；「Zookeeper 的用途和选举原理」→ 拆 2 条；「synchronized 与 ReentrantLock 区别、锁升级过程、偏向锁废弃原因」→ 拆 3 条；「MySQL 死锁举例与解决方案」→ 拆 2 条。
+     * 并列多个独立知识点/机制必须拆：例如「synchronized、volatile、ThreadLocal 分别是什么」→ 拆 3 条；「消息的顺序性和幂等性如何保证」→ 拆 2 条。
+     * 同一实体在同一维度下的铺垫句或无独立复习价值的是非引导句应合并：如「数据库会发生死锁吗？什么情况下发生死锁？」→ 合并为 1 条「MySQL 中在什么情况下会发生死锁？」。
+   - 测试 B（独立抽考测试）：若只问子问题 B、完全不提 A，补全主语后是否仍是一道有明确标准答案的完整面试题？
+     * 是 → 拆：如「finally 中修改数据会影响返回值吗？」「为什么 JDK 15 废弃了偏向锁？」。
+     * 否 → 并入原题：如「那具体是怎么做的？」「能简单说一下吗？」。
+   - 特殊情况：
+     * 对比题（「A 和 B 有什么区别」）保持 1 条；多版本演进对比（如 HTTP/1.0、1.1、2）优先按相邻演进增量拆（HTTP/1.1 相比 1.0、HTTP/2 相比 1.1），仅问两版本对比时保持 1 条。
+     * 算法题及其复杂度要求保持 1 条。
 4. context 仅在问题脱离原文会产生歧义（如依赖前文场景、代词或具体参数）时摘录精简语境（限 50 字以内）；独立概念题置为空字符串。
 5. module 优先从给定模块列表中选择最合适的路径；确实没有合适模块时，只能在「目标组」内新建子路径，且必须以目标组路径开头，禁止创建新的顶层模块或跨组。路径最多 3 级，用 / 分隔，例如 <目标组路径>/AI应用/大模型应用。
 6. 若输入包含 <context_readonly> 与 <target> 标签，只从 <target> 中抽取问题；<context_readonly> 仅用于补全代词指代或场景前提，严禁抽取其中的题目。
-7. 当前片段内语义相同的问题只输出一次，不要把同一句话拆成两条近义问法。
+7. 当前片段内语义相同的原子问题只输出一次，不要把同一句话改写成两条近义问法。
 
 只输出 JSON，格式：
-{"mentions":[{"question":"...","context":"","module":"<目标组路径>/MySQL"}]}"""
+{"mentions":[{"raw_question":"...","atomic_questions":["..."],"context":"","module":"<目标组路径>/MySQL"}]}"""
 
 EXTRACT_SCHEMA = {
     "type": "object",
@@ -37,12 +50,17 @@ EXTRACT_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "question": {"type": "string"},
+                    "raw_question": {"type": "string"},
+                    "atomic_questions": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
                     "context": {"type": ["string", "null"]},
                     "module": {"type": "string"},
                 },
                 "required": [
-                    "question",
+                    "raw_question",
+                    "atomic_questions",
                     "context",
                     "module",
                 ],
@@ -62,7 +80,34 @@ def _sanitize_module(value) -> str:
     return "/".join(parts[:3])
 
 
+def _norm_key(text: str) -> str:
+    return normalize_front(text) or re.sub(r"\s+", "", text)
+
+
+def _extract_atomics(item: dict, fallback: str) -> list[str]:
+    raw_atomics = item.get("atomic_questions")
+    cleaned: list[str] = []
+    local_seen: set[str] = set()
+    if isinstance(raw_atomics, list):
+        for entry in raw_atomics:
+            text = str(entry or "").strip()
+            if len(text) < 2:
+                continue
+            key = _norm_key(text)
+            if key in local_seen:
+                continue
+            local_seen.add(key)
+            cleaned.append(text[:500])
+            if len(cleaned) >= MAX_ATOMIC_PER_MENTION:
+                break
+    # 防御：atomic_questions 缺失或全被过滤时回退为 [raw_question]
+    if not cleaned and len(fallback) >= 2:
+        cleaned.append(fallback[:500])
+    return cleaned
+
+
 def normalize_mentions(payload: dict, unit_no: int = 0) -> list[dict]:
+    """规整两层切题结果（同时兼容旧缓存的扁平 question 结构）。"""
     raw = payload.get("mentions") if isinstance(payload, dict) else None
     if not isinstance(raw, list):
         return []
@@ -72,22 +117,30 @@ def normalize_mentions(payload: dict, unit_no: int = 0) -> list[dict]:
     for item in raw:
         if not isinstance(item, dict):
             continue
-        question = str(item.get("question") or "").strip()
-        if len(question) < 2:
+        raw_question = str(
+            item.get("raw_question") or item.get("question") or ""
+        ).strip()[:500]
+        context = str(item.get("context") or "").strip()[:300] or None
+        module = _sanitize_module(item.get("module"))
+        atomics = _extract_atomics(item, raw_question)
+        if not atomics:
             continue
-        key = normalize_front(question) or re.sub(r"\s+", "", question)
-        if key in seen:
-            continue
-        seen.add(key)
-
-        mentions.append(
-            {
-                "question": question[:500],
-                "context": str(item.get("context") or "").strip()[:300] or None,
-                "module": _sanitize_module(item.get("module")),
-                "unit_no": int(unit_no or 0),
-            }
-        )
+        # 若 raw_question 为空（异常输出），用首条原子问句兜底
+        raw_text = raw_question or atomics[0]
+        for atomic in atomics:
+            key = _norm_key(atomic)
+            if key in seen:
+                continue
+            seen.add(key)
+            mentions.append(
+                {
+                    "question": atomic,
+                    "raw_question": raw_text,
+                    "context": context,
+                    "module": module,
+                    "unit_no": int(unit_no or 0),
+                }
+            )
     return mentions
 
 

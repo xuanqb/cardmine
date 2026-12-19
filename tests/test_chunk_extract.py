@@ -130,7 +130,8 @@ class ChunkSplitterTest(unittest.TestCase):
                 return {
                     "mentions": [
                         {
-                            "question": "问题 13 是什么？",
+                            "raw_question": "问题 13 是什么？",
+                            "atomic_questions": ["问题 13 是什么？"],
                             "context": "",
                             "module": "Backend/Java",
                         }
@@ -153,8 +154,9 @@ class ChunkSplitterTest(unittest.TestCase):
         self.assertEqual(items[0]["unit_no"], 0)
         self.assertEqual(
             set(items[0].keys()),
-            {"question", "context", "module", "unit_no"},
+            {"question", "raw_question", "context", "module", "unit_no"},
         )
+        self.assertEqual(items[0]["raw_question"], "问题 13 是什么？")
 
 
 class CheckpointAndUnitNoTest(unittest.TestCase):
@@ -555,6 +557,127 @@ class CheckpointAndUnitNoTest(unittest.TestCase):
         )
         self.assertEqual(len(deduped), 2)
         self.assertEqual([item["unit_no"] for item in deduped], [0, 1])
+
+    def test_two_layer_normalize_defenses_and_legacy_compat(self):
+        from cardmine.collect.extract import MAX_ATOMIC_PER_MENTION, normalize_mentions
+
+        raw_q = "synchronized 与 ReentrantLock 有什么区别？锁升级过程是什么？为什么废弃偏向锁？"
+        items = normalize_mentions(
+            {
+                "mentions": [
+                    {
+                        "raw_question": raw_q,
+                        "atomic_questions": [
+                            "synchronized 与 ReentrantLock 有什么区别？",
+                            "synchronized 的锁升级过程是怎样的？",
+                            "synchronized 与 ReentrantLock 有什么区别?",  # 同条内重复
+                            "a",  # 过短过滤
+                            "为什么 JDK 15 中废弃了偏向锁？",
+                        ],
+                        "context": "",
+                        "module": "Backend/Java并发",
+                    },
+                    {
+                        # atomic_questions 为空 → 回退到 [raw_question]
+                        "raw_question": "什么是 CAP 定理？",
+                        "atomic_questions": [],
+                        "context": "",
+                        "module": "Backend/分布式",
+                    },
+                    {
+                        # 超过单条上限 MAX_ATOMIC_PER_MENTION 截断
+                        "raw_question": "超大合集问句",
+                        "atomic_questions": [f"原子题 {i}？" for i in range(10)],
+                        "context": "",
+                        "module": "Backend/Java",
+                    },
+                    {
+                        # 旧缓存扁平格式兼容
+                        "question": "旧缓存问题？",
+                        "context": None,
+                        "module": "Backend/MySQL",
+                    },
+                ]
+            },
+            unit_no=2,
+        )
+        syn_items = [x for x in items if x["raw_question"] == raw_q]
+        self.assertEqual(len(syn_items), 3)
+        self.assertTrue(all(x["unit_no"] == 2 for x in syn_items))
+
+        cap_items = [x for x in items if x["raw_question"] == "什么是 CAP 定理？"]
+        self.assertEqual([x["question"] for x in cap_items], ["什么是 CAP 定理？"])
+
+        capped = [x for x in items if x["raw_question"] == "超大合集问句"]
+        self.assertEqual(len(capped), MAX_ATOMIC_PER_MENTION)
+
+        legacy = [x for x in items if x["question"] == "旧缓存问题？"]
+        self.assertEqual(len(legacy), 1)
+        self.assertEqual(legacy[0]["raw_question"], "旧缓存问题？")
+
+    def test_store_mentions_shares_seq_and_dedups_same_card_collision(self):
+        from cardmine.collect.service import _store_mentions
+
+        raw_q = "synchronized 区别与锁升级是什么？"
+        post_id = self._insert_post("并发合集", raw_q)
+        with closing(db.connect()) as conn, conn:
+            group_row = conn.execute(
+                "SELECT * FROM module WHERE id = ?", (self.group_id,)
+            ).fetchone()
+            # 预先建好已有卡，并让两条原子问句都精确命中同一张卡
+            existing_kp = conn.execute(
+                "INSERT INTO knowledge_point(front_md, back_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('考点A', '', '考点a', ?, '2026-12-19T00:00:00+00:00', '2026-12-19T00:00:00+00:00')",
+                (self.group_id,),
+            ).lastrowid
+            client = _manual_client(SETTINGS)
+            merger = Merger(conn, client, SETTINGS)
+            report = FetchReport()
+            stored = _store_mentions(
+                conn,
+                merger,
+                post_id,
+                group_row,
+                self.group_id,
+                [
+                    {
+                        "question": "考点A",
+                        "raw_question": raw_q,
+                        "context": None,
+                        "module": "Backend/Java",
+                        "unit_no": 0,
+                    },
+                    {
+                        "question": "考点A？",  # 与上一条命中同一张卡 → 应自然去重
+                        "raw_question": raw_q,
+                        "context": None,
+                        "module": "Backend/Java",
+                        "unit_no": 0,
+                    },
+                    {
+                        "question": "考点B",
+                        "raw_question": raw_q,
+                        "context": None,
+                        "module": "Backend/Java",
+                        "unit_no": 0,
+                    },
+                ],
+                report,
+            )
+            self.assertEqual(len(stored), 2)
+            self.assertEqual(report.mentions, 2)
+            rows = conn.execute(
+                "SELECT seq, raw_text, kp_id FROM mention WHERE post_id = ? ORDER BY id",
+                (post_id,),
+            ).fetchall()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual({r["seq"] for r in rows}, {1})
+            self.assertEqual({r["raw_text"] for r in rows}, {raw_q})
+            self.assertEqual(rows[0]["kp_id"], existing_kp)
+
+        # 面经列表的 mentions 按 (unit_no, raw_text) 计为 1 题
+        posts_resp = list_posts()
+        self.assertEqual(posts_resp["items"][0]["mentions"], 1)
 
 
 if __name__ == "__main__":
