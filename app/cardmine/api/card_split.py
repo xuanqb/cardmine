@@ -42,10 +42,6 @@ class SplitRefineIn(BaseModel):
     instruction: str = Field(min_length=1, max_length=1000)
 
 
-class SplitMatchIn(BaseModel):
-    items: list[SplitDraftItem] = Field(min_length=1, max_length=10)
-
-
 class CardSplit(BaseModel):
     items: list[SplitItem] = Field(min_length=2, max_length=10)
     bind_index: int = Field(0, ge=0)
@@ -126,20 +122,6 @@ def refine_split_card(card_id: int, payload: SplitRefineIn) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except AIError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-
-@router.post("/cards/{card_id}/split/match")
-def match_split_card(card_id: int, payload: SplitMatchIn) -> dict:
-    row = _load_splittable_card(card_id)
-    settings = load_settings()
-    client = ai_split.client_for(settings)
-    return ai_split.match_split_items(
-        card_id=card_id,
-        group_id=row["group_id"],
-        items=[item.model_dump() for item in payload.items],
-        client=client,
-        settings=settings,
-    )
 
 
 @router.post("/cards/{card_id}/split")

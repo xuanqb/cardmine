@@ -533,34 +533,3 @@ def refine_split(
         "items": enriched,
         "vector_error": vector_error,
     }
-
-
-def match_split_items(
-    *,
-    card_id: int,
-    group_id: int | None,
-    items: list[dict],
-    client: AIClient,
-    settings: dict,
-) -> dict:
-    """不重新拆句，仅针对当前行表重跑同组已有卡召回与对齐。"""
-    cleaned = [
-        {
-            "front_md": str(item.get("front_md") or "").strip()[:500],
-            "back_md": str(item.get("back_md") or ""),
-        }
-        for item in items[:SPLIT_MAX_ITEMS]
-    ]
-    enriched, vector_error = _attach_matches(
-        items=cleaned,
-        card_id=card_id,
-        group_id=group_id,
-        client=client,
-        settings=settings,
-        run_semantic=True,
-    )
-    return {
-        "card_id": card_id,
-        "items": enriched,
-        "vector_error": vector_error,
-    }

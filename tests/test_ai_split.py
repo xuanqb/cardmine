@@ -460,7 +460,7 @@ class AiSplitTest(unittest.TestCase):
     def test_split_prompt_forbids_adding_unrequested_dimensions(self):
         self.assertIn("严禁擅自给子卡添加原题未提及的新维度词", ai_split.SPLIT_SYSTEM)
 
-    def test_api_refine_and_match_endpoints(self):
+    def test_api_refine_endpoint(self):
         group_id = self._seed_group()
         card_id = self._seed_card(
             group_id,
@@ -470,7 +470,7 @@ class AiSplitTest(unittest.TestCase):
         cache_id = self._seed_card(group_id, "MyBatis 一级缓存是如何工作的？")
         pushed_id = self._seed_card(group_id, "已推送卡", anki_note_id=5566)
 
-        # 未配置 AI 时 refine 报 400，match 仍可跑精确匹配
+        # 未配置 AI 时 refine 报 400
         resp_refine_unconf = self.client.post(
             f"/api/cards/{card_id}/split/refine",
             json={
@@ -483,21 +483,7 @@ class AiSplitTest(unittest.TestCase):
             resp_refine_unconf.json()["detail"], "未配置 AI 模型，请先在设置页填写"
         )
 
-        resp_match_unconf = self.client.post(
-            f"/api/cards/{card_id}/split/match",
-            json={
-                "items": [
-                    {"front_md": "MyBatis 一级缓存是如何工作的？", "back_md": ""},
-                    {"front_md": "  ", "back_md": ""},
-                ]
-            },
-        )
-        self.assertEqual(resp_match_unconf.status_code, 200)
-        matched_items = resp_match_unconf.json()["items"]
-        self.assertEqual(matched_items[0]["recommended_target_id"], cache_id)
-        self.assertEqual(matched_items[1]["candidates"], [])
-
-        # 已推送卡同样拒绝 refine 与 match
+        # 已推送卡拒绝 refine
         resp_pushed_refine = self.client.post(
             f"/api/cards/{pushed_id}/split/refine",
             json={"items": [], "instruction": "合并"},
@@ -505,14 +491,6 @@ class AiSplitTest(unittest.TestCase):
         self.assertEqual(resp_pushed_refine.status_code, 409)
         self.assertEqual(
             resp_pushed_refine.json()["detail"], "这张卡已推送到 Anki，不能拆"
-        )
-        resp_pushed_match = self.client.post(
-            f"/api/cards/{pushed_id}/split/match",
-            json={"items": [{"front_md": "x", "back_md": ""}]},
-        )
-        self.assertEqual(resp_pushed_match.status_code, 409)
-        self.assertEqual(
-            resp_pushed_match.json()["detail"], "这张卡已推送到 Anki，不能拆"
         )
 
         # 配置 AI 后 refine 携带草稿与历史指令，并自动重匹配已有卡

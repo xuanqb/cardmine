@@ -12,7 +12,6 @@ const splitRefineSend = document.getElementById("split-refine-send");
 const splitError = document.getElementById("split-error");
 const splitAdd = document.getElementById("split-add");
 const splitAi = document.getElementById("split-ai");
-const splitRematch = document.getElementById("split-rematch");
 const splitCancel = document.getElementById("split-cancel");
 const splitConfirm = document.getElementById("split-confirm");
 const frontInput = document.getElementById("front-input");
@@ -82,7 +81,6 @@ function syncAiControls() {
   splitRefineBox.hidden = !configured;
   splitRefineInput.disabled = aiLoading || !configured;
   splitRefineSend.disabled = aiLoading || !configured;
-  splitRematch.disabled = aiLoading || splitRowCount() === 0;
   splitConfirm.disabled = aiLoading;
 }
 
@@ -485,94 +483,6 @@ export function initSplitModal({ getBack, markClean }) {
     }
   }
 
-  async function runRematch() {
-    if (aiLoading) return;
-    const rows = [...splitRows.querySelectorAll(".split-row")];
-    if (rows.length === 0) return;
-
-    const currentItems = readRowItems();
-    if (currentItems.every((item) => !item.front_md.trim())) {
-      showSplitError("请先填写至少一条子卡正面再匹配");
-      return;
-    }
-
-    const token = ++requestToken;
-    aiLoading = true;
-    splitError.hidden = true;
-    showAiNote("正在按当前正面重新匹配同组已有卡…");
-    syncAiControls();
-
-    try {
-      const result = await window.cm.fetchJSON(
-        `/api/cards/${cardId}/split/match`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            items: currentItems.map((item) => ({
-              front_md: item.front_md.trim(),
-              back_md: item.back_md,
-            })),
-          }),
-        },
-      );
-      if (token !== requestToken) return;
-
-      const matched = Array.isArray(result.items) ? result.items : [];
-      rows.forEach((row, idx) => {
-        const item = matched[idx];
-        if (!item) return;
-        renderRowMatch(row, {
-          candidates: item.candidates || [],
-          recommended_target_id: item.recommended_target_id || null,
-          selected_target_id: currentItems[idx].target || null,
-          match_reason: item.match_reason || "",
-        });
-      });
-
-      let switchedNote = "";
-      const currentBind = rows.findIndex((row) =>
-        Boolean(row.querySelector('input[type="radio"]')?.checked),
-      );
-      if (
-        currentBind >= 0 &&
-        (rows[currentBind].dataset.exactKpId ||
-          rows[currentBind].dataset.recommendedTargetId)
-      ) {
-        const freeIdx = rows.findIndex(
-          (row, idx) =>
-            idx !== currentBind &&
-            !row.dataset.exactKpId &&
-            !row.dataset.recommendedTargetId &&
-            !(row.querySelector(".split-target-select")?.value || ""),
-        );
-        if (freeIdx >= 0) {
-          const nextRadio = rows[freeIdx].querySelector('input[type="radio"]');
-          if (nextRadio) nextRadio.checked = true;
-          switchedNote = `；已自动将「保留原卡」切到第 ${freeIdx + 1} 张`;
-        }
-      }
-      syncBindTargets();
-
-      const hitCount = matched.filter(
-        (item) => (item.candidates || []).length > 0,
-      ).length;
-      const msg = result.vector_error
-        ? `重匹配完成（${hitCount} 行有候选${switchedNote}；向量召回不可用：${result.vector_error}）`
-        : `重匹配完成，${hitCount} 行找到已有卡候选${switchedNote}`;
-      showAiNote(msg, Boolean(result.vector_error));
-    } catch (error) {
-      if (token !== requestToken) return;
-      showAiNote("");
-      showSplitError(error.message || "重匹配失败");
-    } finally {
-      if (token === requestToken) {
-        aiLoading = false;
-        syncAiControls();
-      }
-    }
-  }
-
   async function submitSplit() {
     const rows = [...splitRows.querySelectorAll(".split-row")];
     const bindIndex = rows.findIndex(
@@ -716,7 +626,6 @@ export function initSplitModal({ getBack, markClean }) {
     row.querySelector(".split-front").focus();
   });
   splitAi.addEventListener("click", runAiSplit);
-  splitRematch.addEventListener("click", runRematch);
   splitRefineSend.addEventListener("click", runRefine);
   splitRefineInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing) {
