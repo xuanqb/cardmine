@@ -564,10 +564,32 @@
         </p>
         <p class="split-ai-note" id="split-ai-note" hidden></p>
         <div class="split-rows" id="split-rows"></div>
+        <div class="split-refine-box" id="split-refine-box" hidden>
+          <ul class="split-chat-log" id="split-chat-log" hidden></ul>
+          <div class="split-refine-bar">
+            <input
+              type="text"
+              id="split-refine-input"
+              placeholder="继续告诉 AI 怎么调，如：别加「作用范围」、把前两条合为对比题…"
+              autocomplete="off"
+            />
+            <button type="button" class="ghost" id="split-refine-send">
+              调整
+            </button>
+          </div>
+        </div>
         <p class="split-error" id="split-error" hidden></p>
         <div class="modal-actions split-actions">
           <button type="button" class="ghost" id="split-add">加一行</button>
           <button type="button" class="ghost" id="split-ai">AI 拆卡</button>
+          <button
+            type="button"
+            class="ghost"
+            id="split-rematch"
+            title="不重新拆句，按当前正面重新匹配同组已有卡"
+          >
+            重匹配
+          </button>
           <span class="split-spacer"></span>
           <button type="button" class="ghost" id="split-cancel">取消</button>
           <button type="button" id="split-confirm">确认拆卡</button>

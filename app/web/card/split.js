@@ -4,9 +4,14 @@ const splitOpen = document.getElementById("split-open");
 const splitModal = document.getElementById("split-modal");
 const splitRows = document.getElementById("split-rows");
 const splitAiNote = document.getElementById("split-ai-note");
+const splitRefineBox = document.getElementById("split-refine-box");
+const splitChatLog = document.getElementById("split-chat-log");
+const splitRefineInput = document.getElementById("split-refine-input");
+const splitRefineSend = document.getElementById("split-refine-send");
 const splitError = document.getElementById("split-error");
 const splitAdd = document.getElementById("split-add");
 const splitAi = document.getElementById("split-ai");
+const splitRematch = document.getElementById("split-rematch");
 const splitCancel = document.getElementById("split-cancel");
 const splitConfirm = document.getElementById("split-confirm");
 const frontInput = document.getElementById("front-input");
@@ -20,19 +25,22 @@ const RELATION_LABELS = {
 let aiLoading = false;
 let requestToken = 0;
 let baselineSnapshot = "";
+let splitHistory = [];
 
 function splitRowCount() {
   return splitRows.querySelectorAll(".split-row").length;
 }
 
+function readRowItems() {
+  return [...splitRows.querySelectorAll(".split-row")].map((row) => ({
+    front_md: row.querySelector(".split-front").value,
+    back_md: row.querySelector(".split-back").value,
+    target: row.querySelector(".split-target-select")?.value || "",
+  }));
+}
+
 function serializeRows() {
-  return JSON.stringify(
-    [...splitRows.querySelectorAll(".split-row")].map((row) => ({
-      front_md: row.querySelector(".split-front").value,
-      back_md: row.querySelector(".split-back").value,
-      target: row.querySelector(".split-target-select")?.value || "",
-    })),
-  );
+  return JSON.stringify(readRowItems());
 }
 
 function showSplitError(message) {
@@ -46,13 +54,35 @@ function showAiNote(message, isWarn = false) {
   splitAiNote.hidden = !message;
 }
 
-function syncAiButton() {
+function renderChatLog() {
+  splitChatLog.replaceChildren();
+  splitChatLog.hidden = splitHistory.length === 0;
+  for (const entry of splitHistory) {
+    const li = document.createElement("li");
+    li.className = `split-chat-item ${entry.role}`;
+    const role = document.createElement("span");
+    role.className = "split-chat-role";
+    role.textContent = entry.role === "user" ? "你" : "AI";
+    const text = document.createElement("span");
+    text.textContent = entry.content;
+    li.append(role, text);
+    splitChatLog.append(li);
+  }
+  splitChatLog.scrollTop = splitChatLog.scrollHeight;
+}
+
+function syncAiControls() {
   const configured = state.card?.ai_configured !== false;
   splitAi.disabled = aiLoading || !configured;
-  splitAi.textContent = aiLoading ? "AI 拆卡中…" : "AI 拆卡";
+  splitAi.textContent = aiLoading ? "处理中…" : "AI 拆卡";
   splitAi.title = configured
     ? "调用 AI 按考点边界给出拆分建议，并匹配同组已有卡"
     : "请先在设置页配置 AI 模型";
+  splitRefineBox.hidden = !configured;
+  splitRefineInput.disabled = aiLoading || !configured;
+  splitRefineSend.disabled = aiLoading || !configured;
+  splitRematch.disabled = aiLoading || splitRowCount() === 0;
+  splitConfirm.disabled = aiLoading;
 }
 
 function syncBindTargets() {
@@ -93,6 +123,48 @@ function formatCandidateLabel(cand) {
   if (cand.has_anki_note) tags.push("已推 Anki");
   if (cand.archived) tags.push("已归档");
   return `并入 #${cand.kp_id}：${cand.front_md}（${tags.join(" · ")}）`;
+}
+
+function renderRowMatch(row, options = {}) {
+  row.querySelector(".split-match")?.remove();
+  row.querySelector(".split-match-reason")?.remove();
+
+  const candidates = Array.isArray(options.candidates)
+    ? options.candidates
+    : [];
+  if (candidates.length === 0) return;
+
+  const matchBox = document.createElement("div");
+  matchBox.className = "split-match";
+
+  const matchLabel = document.createElement("span");
+  matchLabel.className = "split-match-label";
+  matchLabel.textContent = "已有卡";
+
+  const select = document.createElement("select");
+  select.className = "split-target-select";
+  select.append(new Option("新建草稿卡", ""));
+  for (const cand of candidates) {
+    select.append(new Option(formatCandidateLabel(cand), String(cand.kp_id)));
+  }
+  const preferred = options.selected_target_id || options.recommended_target_id;
+  if (
+    preferred &&
+    candidates.some((cand) => String(cand.kp_id) === String(preferred))
+  ) {
+    select.value = String(preferred);
+  }
+
+  matchBox.append(matchLabel, select);
+  row.append(matchBox);
+
+  const reasonText = (options.match_reason || "").trim();
+  const reasonEl = document.createElement("p");
+  reasonEl.className = "split-match-reason";
+  reasonEl.dataset.baseReason = reasonText;
+  reasonEl.textContent = reasonText;
+  reasonEl.hidden = !reasonText;
+  row.append(reasonEl);
 }
 
 function addSplitRow(front = "", back = "", options = {}) {
@@ -147,49 +219,39 @@ function addSplitRow(front = "", back = "", options = {}) {
   backEl.value = back;
 
   row.append(head, frontEl, backEl);
-
-  const candidates = Array.isArray(options.candidates)
-    ? options.candidates
-    : [];
-  if (candidates.length > 0) {
-    const matchBox = document.createElement("div");
-    matchBox.className = "split-match";
-
-    const matchLabel = document.createElement("span");
-    matchLabel.className = "split-match-label";
-    matchLabel.textContent = "已有卡";
-
-    const select = document.createElement("select");
-    select.className = "split-target-select";
-    select.append(new Option("新建草稿卡", ""));
-    for (const cand of candidates) {
-      select.append(new Option(formatCandidateLabel(cand), String(cand.kp_id)));
-    }
-    if (options.recommended_target_id) {
-      select.value = String(options.recommended_target_id);
-    }
-
-    matchBox.append(matchLabel, select);
-    row.append(matchBox);
-
-    const reasonText = (options.match_reason || "").trim();
-    const reasonEl = document.createElement("p");
-    reasonEl.className = "split-match-reason";
-    reasonEl.dataset.baseReason = reasonText;
-    reasonEl.textContent = reasonText;
-    reasonEl.hidden = !reasonText;
-    row.append(reasonEl);
-  }
+  renderRowMatch(row, options);
 
   splitRows.append(row);
   renumberSplitRows();
   return row;
 }
 
+function applySuggestedRows(suggested) {
+  splitRows.replaceChildren();
+  for (const item of suggested) {
+    addSplitRow(item.front_md || "", item.back_md || "", {
+      candidates: item.candidates || [],
+      recommended_target_id: item.recommended_target_id || null,
+      match_relation: item.match_relation || null,
+      match_reason: item.match_reason || "",
+    });
+  }
+  const radios = [...splitRows.querySelectorAll('input[type="radio"]')];
+  const defaultBind = Math.max(
+    0,
+    suggested.findIndex((item) => !item.recommended_target_id),
+  );
+  if (radios[defaultBind]) radios[defaultBind].checked = true;
+  syncBindTargets();
+  baselineSnapshot = serializeRows();
+}
+
 export function closeSplit() {
   requestToken += 1;
   aiLoading = false;
-  syncAiButton();
+  splitHistory = [];
+  renderChatLog();
+  syncAiControls();
   splitModal.hidden = true;
 }
 
@@ -197,6 +259,9 @@ export function initSplitModal({ getBack, markClean }) {
   function openSplit() {
     requestToken += 1;
     aiLoading = false;
+    splitHistory = [];
+    renderChatLog();
+    splitRefineInput.value = "";
     splitError.hidden = true;
     showAiNote("");
     splitRows.replaceChildren();
@@ -208,7 +273,7 @@ export function initSplitModal({ getBack, markClean }) {
     if (firstRadio) firstRadio.checked = true;
     syncBindTargets();
     baselineSnapshot = serializeRows();
-    syncAiButton();
+    syncAiControls();
     splitModal.hidden = false;
     const firstFront = splitRows.querySelector(".split-front");
     if (firstFront) firstFront.focus();
@@ -225,8 +290,7 @@ export function initSplitModal({ getBack, markClean }) {
     aiLoading = true;
     splitError.hidden = true;
     showAiNote("正在调用 AI 分析考点并匹配同组已有卡…");
-    splitConfirm.disabled = true;
-    syncAiButton();
+    syncAiControls();
 
     try {
       const currentFront =
@@ -250,24 +314,14 @@ export function initSplitModal({ getBack, markClean }) {
         return;
       }
 
-      splitRows.replaceChildren();
-      for (const item of suggested) {
-        addSplitRow(item.front_md || "", item.back_md || "", {
-          candidates: item.candidates || [],
-          recommended_target_id: item.recommended_target_id || null,
-          match_relation: item.match_relation || null,
-          match_reason: item.match_reason || "",
-        });
-      }
-
-      const radios = [...splitRows.querySelectorAll('input[type="radio"]')];
-      const defaultBind = Math.max(
-        0,
-        suggested.findIndex((item) => !item.recommended_target_id),
-      );
-      if (radios[defaultBind]) radios[defaultBind].checked = true;
-      syncBindTargets();
-      baselineSnapshot = serializeRows();
+      applySuggestedRows(suggested);
+      splitHistory = [
+        {
+          role: "assistant",
+          content: result.reason || `已拆为 ${suggested.length} 条`,
+        },
+      ];
+      renderChatLog();
 
       const parts = [
         result.reason
@@ -280,6 +334,7 @@ export function initSplitModal({ getBack, markClean }) {
         );
       }
       showAiNote(parts.join(" "), Boolean(result.vector_error));
+      splitRefineInput.focus();
     } catch (error) {
       if (token !== requestToken) return;
       showAiNote("");
@@ -287,8 +342,152 @@ export function initSplitModal({ getBack, markClean }) {
     } finally {
       if (token === requestToken) {
         aiLoading = false;
-        splitConfirm.disabled = false;
-        syncAiButton();
+        syncAiControls();
+      }
+    }
+  }
+
+  async function runRefine() {
+    if (aiLoading || state.card?.ai_configured === false) return;
+    const instruction = splitRefineInput.value.trim();
+    if (!instruction) {
+      splitRefineInput.focus();
+      return;
+    }
+
+    const token = ++requestToken;
+    const currentItems = readRowItems().map((item) => ({
+      front_md: item.front_md.trim(),
+      back_md: item.back_md,
+    }));
+    aiLoading = true;
+    splitError.hidden = true;
+    showAiNote("正在按你的指令调整拆法并重匹配已有卡…");
+    syncAiControls();
+
+    try {
+      const currentFront =
+        (frontInput?.value || "").trim() || state.card.front_md;
+      const result = await window.cm.fetchJSON(
+        `/api/cards/${cardId}/split/refine`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            front_md: currentFront,
+            back_md: getBack(),
+            items: currentItems,
+            history: splitHistory,
+            instruction,
+          }),
+        },
+      );
+      if (token !== requestToken) return;
+
+      const updated = Array.isArray(result.items) ? result.items : [];
+      if (updated.length > 0) {
+        applySuggestedRows(updated);
+      }
+      splitHistory.push(
+        { role: "user", content: instruction },
+        {
+          role: "assistant",
+          content: result.reason || `已更新为 ${updated.length} 条`,
+        },
+      );
+      renderChatLog();
+      splitRefineInput.value = "";
+
+      if (updated.length < 2) {
+        const msg = result.reason
+          ? `当前只剩 1 条，无法直接拆卡（至少需要 2 张）：${result.reason}`
+          : "当前只剩 1 条，无法直接拆卡（至少需要 2 张）。";
+        showAiNote(msg, true);
+      } else {
+        const parts = [
+          result.reason ? `已调整：${result.reason}` : "已调整拆法",
+        ];
+        if (result.vector_error) {
+          parts.push(
+            `（向量召回不可用，已仅做精确匹配：${result.vector_error}）`,
+          );
+        }
+        showAiNote(parts.join(" "), Boolean(result.vector_error));
+      }
+      splitRefineInput.focus();
+    } catch (error) {
+      if (token !== requestToken) return;
+      showAiNote("");
+      showSplitError(error.message || "AI 调整失败");
+    } finally {
+      if (token === requestToken) {
+        aiLoading = false;
+        syncAiControls();
+      }
+    }
+  }
+
+  async function runRematch() {
+    if (aiLoading) return;
+    const rows = [...splitRows.querySelectorAll(".split-row")];
+    if (rows.length === 0) return;
+
+    const currentItems = readRowItems();
+    if (currentItems.every((item) => !item.front_md.trim())) {
+      showSplitError("请先填写至少一条子卡正面再匹配");
+      return;
+    }
+
+    const token = ++requestToken;
+    aiLoading = true;
+    splitError.hidden = true;
+    showAiNote("正在按当前正面重新匹配同组已有卡…");
+    syncAiControls();
+
+    try {
+      const result = await window.cm.fetchJSON(
+        `/api/cards/${cardId}/split/match`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: currentItems.map((item) => ({
+              front_md: item.front_md.trim(),
+              back_md: item.back_md,
+            })),
+          }),
+        },
+      );
+      if (token !== requestToken) return;
+
+      const matched = Array.isArray(result.items) ? result.items : [];
+      rows.forEach((row, idx) => {
+        const item = matched[idx];
+        if (!item) return;
+        renderRowMatch(row, {
+          candidates: item.candidates || [],
+          recommended_target_id: item.recommended_target_id || null,
+          selected_target_id: currentItems[idx].target || null,
+          match_reason: item.match_reason || "",
+        });
+      });
+      syncBindTargets();
+
+      const hitCount = matched.filter(
+        (item) => (item.candidates || []).length > 0,
+      ).length;
+      const msg = result.vector_error
+        ? `重匹配完成（${hitCount} 行有候选；向量召回不可用：${result.vector_error}）`
+        : `重匹配完成，${hitCount} 行找到已有卡候选`;
+      showAiNote(msg, Boolean(result.vector_error));
+    } catch (error) {
+      if (token !== requestToken) return;
+      showAiNote("");
+      showSplitError(error.message || "重匹配失败");
+    } finally {
+      if (token === requestToken) {
+        aiLoading = false;
+        syncAiControls();
       }
     }
   }
@@ -362,9 +561,18 @@ export function initSplitModal({ getBack, markClean }) {
       return;
     }
     const row = addSplitRow("", "");
+    syncAiControls();
     row.querySelector(".split-front").focus();
   });
   splitAi.addEventListener("click", runAiSplit);
+  splitRematch.addEventListener("click", runRematch);
+  splitRefineSend.addEventListener("click", runRefine);
+  splitRefineInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      runRefine();
+    }
+  });
   splitCancel.addEventListener("click", closeSplit);
   splitConfirm.addEventListener("click", submitSplit);
   window.cm.bindModalDismiss(splitModal, closeSplit);

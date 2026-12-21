@@ -4060,6 +4060,55 @@ button.mention-locate {
   line-height: 1.4;
 }
 
+.split-refine-box {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.split-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 110px;
+  margin: 0 0 8px;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.split-chat-item {
+  display: flex;
+  gap: 6px;
+  color: var(--text-muted);
+}
+
+.split-chat-item.user {
+  color: var(--text);
+}
+
+.split-chat-role {
+  flex: none;
+  min-width: 18px;
+  font-weight: 600;
+}
+
+.split-refine-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.split-refine-bar input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+
 .split-error {
   margin: 0 0 10px;
   color: var(--danger);

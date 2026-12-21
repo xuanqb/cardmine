@@ -457,6 +457,108 @@ class AiSplitTest(unittest.TestCase):
         )
         self.assertEqual(split_body["copied_mentions"], 1)
 
+    def test_split_prompt_forbids_adding_unrequested_dimensions(self):
+        self.assertIn("严禁擅自给子卡添加原题未提及的新维度词", ai_split.SPLIT_SYSTEM)
+
+    def test_api_refine_and_match_endpoints(self):
+        group_id = self._seed_group()
+        card_id = self._seed_card(
+            group_id,
+            "MyBatis的一级缓存和二级缓存以及懒加载机制是如何工作的？",
+            "",
+        )
+        cache_id = self._seed_card(group_id, "MyBatis 一级缓存是如何工作的？")
+        pushed_id = self._seed_card(group_id, "已推送卡", anki_note_id=5566)
+
+        # 未配置 AI 时 refine 报 400，match 仍可跑精确匹配
+        resp_refine_unconf = self.client.post(
+            f"/api/cards/{card_id}/split/refine",
+            json={
+                "items": [{"front_md": "A", "back_md": ""}],
+                "instruction": "去掉作用范围",
+            },
+        )
+        self.assertEqual(resp_refine_unconf.status_code, 400)
+        self.assertEqual(
+            resp_refine_unconf.json()["detail"], "未配置 AI 模型，请先在设置页填写"
+        )
+
+        resp_match_unconf = self.client.post(
+            f"/api/cards/{card_id}/split/match",
+            json={
+                "items": [
+                    {"front_md": "MyBatis 一级缓存是如何工作的？", "back_md": ""},
+                    {"front_md": "  ", "back_md": ""},
+                ]
+            },
+        )
+        self.assertEqual(resp_match_unconf.status_code, 200)
+        matched_items = resp_match_unconf.json()["items"]
+        self.assertEqual(matched_items[0]["recommended_target_id"], cache_id)
+        self.assertEqual(matched_items[1]["candidates"], [])
+
+        # 已推送卡同样拒绝 refine 与 match
+        resp_pushed_refine = self.client.post(
+            f"/api/cards/{pushed_id}/split/refine",
+            json={"items": [], "instruction": "合并"},
+        )
+        self.assertEqual(resp_pushed_refine.status_code, 409)
+        self.assertEqual(
+            resp_pushed_refine.json()["detail"], "这张卡已推送到 Anki，不能拆"
+        )
+        resp_pushed_match = self.client.post(
+            f"/api/cards/{pushed_id}/split/match",
+            json={"items": [{"front_md": "x", "back_md": ""}]},
+        )
+        self.assertEqual(resp_pushed_match.status_code, 409)
+        self.assertEqual(
+            resp_pushed_match.json()["detail"], "这张卡已推送到 Anki，不能拆"
+        )
+
+        # 配置 AI 后 refine 携带草稿与历史指令，并自动重匹配已有卡
+        self._set_settings(
+            ai_base_url="http://localhost:9999/v1",
+            ai_chat_model="fake-model",
+        )
+        fake = FakeClient(
+            split_response={
+                "items": [
+                    {"front_md": "MyBatis 一级缓存是如何工作的？", "back_md": ""},
+                    {"front_md": "MyBatis 二级缓存是如何工作的？", "back_md": ""},
+                ],
+                "reason": "已去掉作用范围并合并无关项",
+            }
+        )
+        with mock.patch("cardmine.ai.split.client_for", return_value=fake):
+            resp = self.client.post(
+                f"/api/cards/{card_id}/split/refine",
+                json={
+                    "items": [
+                        {
+                            "front_md": "MyBatis 一级缓存的作用范围和工作机制是什么？",
+                            "back_md": "",
+                        },
+                        {
+                            "front_md": "MyBatis 二级缓存的作用范围和工作机制是什么？",
+                            "back_md": "",
+                        },
+                    ],
+                    "history": [
+                        {"role": "assistant", "content": "初次拆分 3 条"},
+                    ],
+                    "instruction": "去掉「作用范围」",
+                },
+            )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["needs_split"])
+        self.assertEqual(body["reason"], "已去掉作用范围并合并无关项")
+        self.assertEqual(body["items"][0]["recommended_target_id"], cache_id)
+        user_prompt = fake.chat_calls[0][2]
+        self.assertIn("当前拆卡草稿", user_prompt)
+        self.assertIn("此前沟通", user_prompt)
+        self.assertIn("去掉「作用范围」", user_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()
