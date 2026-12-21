@@ -305,6 +305,33 @@ function renderItems(items) {
   }
 }
 
+function renderMissingVector() {
+  if (!listEl) return;
+  listEl.replaceChildren();
+  if (countEl) {
+    countEl.textContent = "0";
+    countEl.hidden = true;
+  }
+  const li = document.createElement("li");
+  li.className = "similar-empty";
+  const icon = createSvgIcon(
+    [
+      "M12 9v4",
+      "M12 17h.01",
+      "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z",
+    ],
+    16,
+  );
+  const title = document.createElement("p");
+  title.className = "similar-empty-title";
+  title.textContent = "当前卡片暂无正面向量";
+  const hint = document.createElement("p");
+  hint.className = "similar-empty-hint";
+  hint.textContent = "不自动补算向量；生成向量后可检索同组相似卡";
+  li.append(icon, title, hint);
+  listEl.append(li);
+}
+
 async function loadSimilar(force = false) {
   if (loading || (loaded && !force)) return;
   loading = true;
@@ -314,6 +341,11 @@ async function loadSimilar(force = false) {
     const data = await window.cm.fetchJSON(`/api/cards/${cardId}/similar`);
     loaded = true;
     if (typeof data.threshold === "number") lastThreshold = data.threshold;
+    if (data.missing_front_vector) {
+      renderStatus(data.index);
+      renderMissingVector();
+      return;
+    }
     renderStatus(data.index);
     renderItems(data.items || []);
   } catch (error) {
@@ -367,4 +399,5 @@ export function initSimilarPanel(handlers) {
       refreshIndex();
     });
   }
+  if (detailsEl.open) loadSimilar(false);
 }

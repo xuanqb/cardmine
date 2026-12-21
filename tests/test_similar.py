@@ -243,6 +243,7 @@ class SimilarCardTest(unittest.TestCase):
         result = similar.find_similar_cards(
             query_id, _fake_settings(embedding_configured=False, dim=4), threshold=0.65
         )
+        self.assertFalse(result["missing_front_vector"])
         ids = [item["id"] for item in result["items"]]
         self.assertEqual(ids, [back_only_id, both_id])
 
@@ -256,11 +257,11 @@ class SimilarCardTest(unittest.TestCase):
         self.assertAlmostEqual(second["front_score"], 0.8, places=2)
         self.assertAlmostEqual(second["back_score"], 0.7071, places=2)
 
-    def test_find_similar_embeds_missing_query_front_and_api_contract(self):
+    def test_find_similar_skips_missing_query_front_without_embedding_and_api_contract(self):
         with closing(db.connect()) as conn, conn:
             g1 = self._insert_group(conn, "后端", "后端")
             q_id = self._insert_card(conn, "新问题", "", g1, status="draft", front_vec=None)
-            t_id = self._insert_card(
+            self._insert_card(
                 conn,
                 "老问题",
                 "# 答\n\n老问题答案内容足够长，用来验证分块向量索引可以正常建出至少一个分块。",
@@ -279,9 +280,10 @@ class SimilarCardTest(unittest.TestCase):
             resp = client.get(f"/api/cards/{q_id}/similar")
             self.assertEqual(resp.status_code, 200)
             payload = resp.json()
-            self.assertEqual([item["id"] for item in payload["items"]], [t_id])
+            self.assertEqual(payload["items"], [])
+            self.assertTrue(payload["missing_front_vector"])
             self.assertEqual(payload["index"]["answered_cards"], 1)
-            fake_client.embed.assert_called_once()
+            fake_client.embed.assert_not_called()
 
             status_resp = client.get("/api/similar/index-status")
             self.assertEqual(status_resp.status_code, 200)

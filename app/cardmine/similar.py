@@ -458,11 +458,9 @@ def find_similar_cards(
     limit = max(1, min(30, int(limit)))
     dim = int(settings.get("ai_embedding_dim") or 1024)
     blob_bytes = dim * 4
-    client = _build_client(settings)
-
     with closing(connect()) as conn:
         target = conn.execute(
-            "SELECT id, front_md, front_norm, group_id FROM knowledge_point WHERE id = ?",
+            "SELECT id, group_id FROM knowledge_point WHERE id = ?",
             (card_id,),
         ).fetchone()
         if target is None:
@@ -478,26 +476,12 @@ def find_similar_cards(
 
         query_blob = _load_front_vector(conn, store, card_id, dim, blob_bytes)
         if query_blob is None:
-            if not client.embeddings_configured:
-                raise SimilarError("未配置 Embedding 模型，无法查找相似卡")
-            front_text = (target["front_md"] or "").strip()
-            if not front_text:
-                return {
-                    "items": [],
-                    "threshold": threshold,
-                    "index": index_status,
-                }
-            try:
-                vector = client.embed([front_text[:2000]])[0]
-            except AIError as exc:
-                raise SimilarError(f"计算当前卡片正面向量失败: {exc}", 502) from exc
-            query_blob = _blob(vector)
-            if store is not None and len(query_blob) == blob_bytes:
-                try:
-                    store.store(card_id, vector, target["front_norm"] or "")
-                    conn.commit()
-                except sqlite3.Error:
-                    pass
+            return {
+                "items": [],
+                "threshold": threshold,
+                "index": index_status,
+                "missing_front_vector": True,
+            }
 
         merged: dict[int, dict] = {}
 
@@ -549,6 +533,7 @@ def find_similar_cards(
                 "items": [],
                 "threshold": threshold,
                 "index": index_status,
+                "missing_front_vector": False,
             }
 
         # 全局 Top-limit（数学上与全量排序完全等价）
@@ -639,4 +624,5 @@ def find_similar_cards(
             "items": items,
             "threshold": threshold,
             "index": index_status,
+            "missing_front_vector": False,
         }
