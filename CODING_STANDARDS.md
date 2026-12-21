@@ -9,7 +9,7 @@
 
 ## 文档同步
 
-- 行为规则变更时，同一改动内同步 `docs/adr/` 与对应 `.scratch/<feature>/spec.md`。
+- 行为规则变更时，同一改动内同步 `docs/adr/`；存在对应 `.scratch/<feature>/spec.md` 时一并同步。
 - ADR 的上下文/决策段与 Consequences 必须一致；例外写进决策段，不能只追加在后果里。
 
 ## 前端列表页状态
