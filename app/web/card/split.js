@@ -96,7 +96,12 @@ function syncBindTargets() {
     }
     if (reason) {
       const base = reason.dataset.baseReason || "";
-      reason.textContent = isBound ? "保留原卡时不并入其他卡" : base;
+      const exactId = row.dataset.exactKpId;
+      if (isBound && exactId) {
+        reason.textContent = `这一行与已有卡 #${exactId} 问法重复，建议改选其他行保留原卡`;
+      } else {
+        reason.textContent = isBound ? "保留原卡时不并入其他卡" : base;
+      }
       reason.hidden = !reason.textContent;
     }
   });
@@ -128,10 +133,17 @@ function formatCandidateLabel(cand) {
 function renderRowMatch(row, options = {}) {
   row.querySelector(".split-match")?.remove();
   row.querySelector(".split-match-reason")?.remove();
+  delete row.dataset.exactKpId;
+  delete row.dataset.recommendedTargetId;
 
   const candidates = Array.isArray(options.candidates)
     ? options.candidates
     : [];
+  const exactCand = candidates.find((cand) => cand.source === "exact");
+  if (exactCand) row.dataset.exactKpId = String(exactCand.kp_id);
+  if (options.recommended_target_id) {
+    row.dataset.recommendedTargetId = String(options.recommended_target_id);
+  }
   if (candidates.length === 0) return;
 
   const matchBox = document.createElement("div");
@@ -211,6 +223,10 @@ function addSplitRow(front = "", back = "", options = {}) {
   frontEl.className = "split-front";
   frontEl.placeholder = "子考点正面，例如：线程池的工作流程是什么？";
   frontEl.value = front;
+  frontEl.addEventListener("input", () => {
+    delete row.dataset.exactKpId;
+    delete row.dataset.recommendedTargetId;
+  });
 
   const backEl = document.createElement("textarea");
   backEl.className = "split-back";
@@ -471,14 +487,37 @@ export function initSplitModal({ getBack, markClean }) {
           match_reason: item.match_reason || "",
         });
       });
+
+      let switchedNote = "";
+      const currentBind = rows.findIndex((row) =>
+        Boolean(row.querySelector('input[type="radio"]')?.checked),
+      );
+      if (
+        currentBind >= 0 &&
+        (rows[currentBind].dataset.exactKpId ||
+          rows[currentBind].dataset.recommendedTargetId)
+      ) {
+        const freeIdx = rows.findIndex(
+          (row, idx) =>
+            idx !== currentBind &&
+            !row.dataset.exactKpId &&
+            !row.dataset.recommendedTargetId &&
+            !(row.querySelector(".split-target-select")?.value || ""),
+        );
+        if (freeIdx >= 0) {
+          const nextRadio = rows[freeIdx].querySelector('input[type="radio"]');
+          if (nextRadio) nextRadio.checked = true;
+          switchedNote = `；已自动将「保留原卡」切到第 ${freeIdx + 1} 张`;
+        }
+      }
       syncBindTargets();
 
       const hitCount = matched.filter(
         (item) => (item.candidates || []).length > 0,
       ).length;
       const msg = result.vector_error
-        ? `重匹配完成（${hitCount} 行有候选；向量召回不可用：${result.vector_error}）`
-        : `重匹配完成，${hitCount} 行找到已有卡候选`;
+        ? `重匹配完成（${hitCount} 行有候选${switchedNote}；向量召回不可用：${result.vector_error}）`
+        : `重匹配完成，${hitCount} 行找到已有卡候选${switchedNote}`;
       showAiNote(msg, Boolean(result.vector_error));
     } catch (error) {
       if (token !== requestToken) return;
@@ -528,16 +567,86 @@ export function initSplitModal({ getBack, markClean }) {
       return;
     }
 
+    const buildPayload = (activeBind) => ({
+      bind_index: activeBind,
+      items: rows.map((row, idx) => {
+        const entry = {
+          front_md: row.querySelector(".split-front").value.trim(),
+          back_md: row.querySelector(".split-back").value,
+        };
+        const select = row.querySelector(".split-target-select");
+        if (idx !== activeBind && select && select.value) {
+          entry.target_kp_id = Number(select.value);
+        }
+        return entry;
+      }),
+    });
+
     splitError.hidden = true;
     splitConfirm.disabled = true;
     try {
-      const result = await window.cm.fetchJSON(`/api/cards/${cardId}/split`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items, bind_index: bindIndex }),
-      });
+      const tried = new Set([bindIndex]);
+      let activeBind = bindIndex;
+      let autoSwitched = false;
+      let result = null;
+
+      while (true) {
+        try {
+          result = await window.cm.fetchJSON(`/api/cards/${cardId}/split`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(buildPayload(activeBind)),
+          });
+          break;
+        } catch (error) {
+          const msg = error.message || "";
+          const match = msg.match(/保留原卡的问法已经有卡片\s*(\d+)/);
+          if (!match) throw error;
+
+          const nextBind = rows.findIndex(
+            (row, idx) =>
+              !tried.has(idx) &&
+              !row.dataset.exactKpId &&
+              !(row.querySelector(".split-target-select")?.value || ""),
+          );
+          if (nextBind < 0) {
+            if (tried.size > 1) {
+              throw new Error("拆出的问法在库中都已存在，无法保留原卡");
+            }
+            throw error;
+          }
+
+          if (!autoSwitched) {
+            const collidedBack = rows[activeBind]
+              .querySelector(".split-back")
+              .value.trim();
+            if (collidedBack) {
+              const ok = window.confirm(
+                `第 ${activeBind + 1} 张与已有卡 #${match[1]} 问法重复，将仅并入提及（不会覆盖该卡背面）。\n改用第 ${nextBind + 1} 张保留原卡并继续拆卡吗？`,
+              );
+              if (!ok) {
+                throw error;
+              }
+            }
+          }
+
+          tried.add(nextBind);
+          activeBind = nextBind;
+          autoSwitched = true;
+          const nextRadio = rows[activeBind].querySelector(
+            'input[type="radio"]',
+          );
+          if (nextRadio) nextRadio.checked = true;
+          syncBindTargets();
+        }
+      }
+
       closeSplit();
-      const parts = [`已拆成 ${items.length} 张`];
+      const parts = [];
+      if (autoSwitched) {
+        parts.push(`已自动改用第 ${activeBind + 1} 张保留原卡`);
+      }
+      parts.push(`已拆成 ${items.length} 张`);
       if ((result.created_ids || []).length) {
         parts.push(`新建 ${result.created_ids.length} 张草稿`);
       }
