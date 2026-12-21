@@ -296,6 +296,46 @@ class SimilarCardTest(unittest.TestCase):
             self.assertEqual(missing_resp.status_code, 404)
             self.assertIn("卡片不存在", missing_resp.json()["detail"])
 
+    def test_find_similar_backfills_front_score_for_back_promoted_card(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            q_id = self._insert_card(
+                conn, "查询题", "", g1, status="draft", front_vec=[1.0, 0.0, 0.0, 0.0]
+            )
+            # 正面相似度最高（0.95），占满 limit=1 时的正面 KNN 名额
+            front_top_id = self._insert_card(
+                conn, "正面第一", "", g1, front_vec=[0.95, 0.3122, 0.0, 0.0]
+            )
+            # 正面相似度次高（0.70 ≥ 0.65，未进正面 Top-1），但背面高达 0.99
+            promoted_id = self._insert_card(
+                conn,
+                "背面反超",
+                "# 详情\n\n背面直接回答了问题。",
+                g1,
+                front_vec=[0.70, 0.7141, 0.0, 0.0],
+            )
+            cid = int(
+                conn.execute(
+                    "INSERT INTO kp_back_chunk(kp_id, chunk_index, heading, text, back_hash) "
+                    "VALUES(?, 0, '详情', '背面直接回答了问题。', 'h')",
+                    (promoted_id,),
+                ).lastrowid
+            )
+            conn.execute(
+                "INSERT INTO kp_back_embedding(chunk_id, dim, vector) VALUES(?, 4, ?)",
+                (cid, _vec([0.99, 0.141, 0.0, 0.0])),
+            )
+
+        res = similar.find_similar_cards(
+            q_id, _fake_settings(embedding_configured=False, dim=4), threshold=0.65, limit=1
+        )
+        self.assertEqual([item["id"] for item in res["items"]], [promoted_id])
+        self.assertNotEqual(res["items"][0]["id"], front_top_id)
+        # 即使未进入正面 KNN Top-1，仍应补查并回填正面分数
+        self.assertAlmostEqual(res["items"][0]["front_score"], 0.7, places=2)
+        self.assertAlmostEqual(res["items"][0]["back_score"], 0.99, places=2)
+        self.assertEqual(res["items"][0]["matched_heading"], "详情")
+
 
 if __name__ == "__main__":
     unittest.main()

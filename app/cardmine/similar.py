@@ -346,11 +346,12 @@ def _dot_scores(query_blob: bytes, item_blobs: list[bytes], dim: int) -> list[fl
             len(item_blobs), dim
         )
         norms = np.linalg.norm(mat, axis=1)
+        dots = mat @ q_unit
+        if bool(np.all(norms > 0.0)):
+            return (dots / norms).tolist()
         valid = norms > 0.0
-        scores = np.zeros(len(item_blobs), dtype=np.float32)
-        if np.any(valid):
-            scores[valid] = (mat[valid] @ q_unit) / norms[valid]
-        return scores.tolist()
+        safe_norms = np.where(valid, norms, 1.0)
+        return np.where(valid, dots / safe_norms, 0.0).tolist()
 
     q_unit = _normalize_py(_unblob(query_blob, dim))
     if q_unit is None:
@@ -362,13 +363,97 @@ def _dot_scores(query_blob: bytes, item_blobs: list[bytes], dim: int) -> list[fl
     return result
 
 
+def _load_front_vector(
+    conn: sqlite3.Connection,
+    store: VectorStore | None,
+    kp_id: int,
+    dim: int,
+    blob_bytes: int,
+) -> bytes | None:
+    if store is None:
+        return None
+    if store.kind == "vec":
+        row = conn.execute(
+            "SELECT embedding AS vec FROM vec_kp WHERE kp_id = ?", (kp_id,)
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT vector AS vec FROM kp_embedding WHERE kp_id = ? AND dim = ?",
+            (kp_id, dim),
+        ).fetchone()
+    if row is None or row["vec"] is None:
+        return None
+    raw = bytes(row["vec"])
+    return raw if len(raw) == blob_bytes else None
+
+
+def _search_front_hits(
+    conn: sqlite3.Connection,
+    store: VectorStore | None,
+    card_id: int,
+    group_id: int | None,
+    query_blob: bytes,
+    dim: int,
+    blob_bytes: int,
+    threshold: float,
+    limit: int,
+) -> dict[int, float]:
+    """返回同组未归档卡片中正面向量相似度达标的 Top-limit {kp_id: score}。"""
+    if store is None:
+        return {}
+    if store.kind == "vec":
+        rows = conn.execute(
+            "SELECT kp_id, distance FROM vec_kp "
+            "WHERE embedding MATCH ? "
+            "AND kp_id IN ("
+            "  SELECT id FROM knowledge_point "
+            "  WHERE group_id IS ? AND status != 'archived' AND id != ?"
+            ") "
+            "AND k = ? ORDER BY distance",
+            (query_blob, group_id, card_id, limit),
+        ).fetchall()
+        hits: dict[int, float] = {}
+        for row in rows:
+            score = 1.0 - float(row["distance"])
+            if score >= threshold:
+                hits[int(row["kp_id"])] = score
+        return hits
+
+    # 降级路径（无 sqlite-vec，使用普通表 kp_embedding）
+    peer_ids = [
+        int(row["id"])
+        for row in conn.execute(
+            "SELECT id FROM knowledge_point "
+            "WHERE group_id IS ? AND status != 'archived' AND id != ?",
+            (group_id, card_id),
+        ).fetchall()
+    ]
+    if not peer_ids:
+        return {}
+    front_blobs = store.load_blobs()
+    f_ids: list[int] = []
+    f_blobs: list[bytes] = []
+    for kp_id in peer_ids:
+        raw = front_blobs.get(kp_id)
+        if raw is not None and len(raw) == blob_bytes:
+            f_ids.append(kp_id)
+            f_blobs.append(raw)
+    scored = [
+        (kp_id, float(score))
+        for kp_id, score in zip(f_ids, _dot_scores(query_blob, f_blobs, dim))
+        if score >= threshold
+    ]
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return dict(scored[:limit])
+
+
 def find_similar_cards(
     card_id: int,
     settings: dict,
     threshold: float = DEFAULT_THRESHOLD,
     limit: int = DEFAULT_LIMIT,
 ) -> dict:
-    """只读检索同组未归档相似卡，合并正面相似与背面分块相似并按最高分去重排序。"""
+    """只读检索同组未归档相似卡，合并正面向量与背面分块向量并按最高分去重排序。"""
     threshold = max(0.0, min(1.0, float(threshold)))
     limit = max(1, min(30, int(limit)))
     dim = int(settings.get("ai_embedding_dim") or 1024)
@@ -383,17 +468,16 @@ def find_similar_cards(
         if target is None:
             raise SimilarError("卡片不存在", 404)
 
+        group_id = target["group_id"]
         index_status = back_index_status(conn, dim)
         store: VectorStore | None = None
-        front_blobs: dict[int, bytes] = {}
         try:
             store = VectorStore(conn, dim)
-            front_blobs = store.load_blobs()
         except sqlite3.Error:
             store = None
 
-        query_blob = front_blobs.get(card_id)
-        if query_blob is None or len(query_blob) != blob_bytes:
+        query_blob = _load_front_vector(conn, store, card_id, dim, blob_bytes)
+        if query_blob is None:
             if not client.embeddings_configured:
                 raise SimilarError("未配置 Embedding 模型，无法查找相似卡")
             front_text = (target["front_md"] or "").strip()
@@ -415,62 +499,36 @@ def find_similar_cards(
                 except sqlite3.Error:
                     pass
 
-        peers = conn.execute(
-            "SELECT kp.id, kp.front_md, kp.status, "
-            "length(trim(kp.back_md)) > 0 AS has_back, "
-            "m.path AS module_path, "
-            "(SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id) AS mention_count "
-            "FROM knowledge_point kp "
-            "LEFT JOIN module m ON m.id = kp.module_id "
-            "WHERE kp.group_id IS ? AND kp.status != 'archived' AND kp.id != ?",
-            (target["group_id"], card_id),
-        ).fetchall()
-        peer_meta = {int(row["id"]): dict(row) for row in peers}
-        if not peer_meta:
-            return {
-                "items": [],
-                "threshold": threshold,
-                "index": index_status,
-            }
-
         merged: dict[int, dict] = {}
 
-        # 第一路：正面向量相似度
-        f_ids: list[int] = []
-        f_blobs: list[bytes] = []
-        for kp_id in peer_meta:
-            raw = front_blobs.get(kp_id)
-            if raw is not None and len(raw) == blob_bytes:
-                f_ids.append(kp_id)
-                f_blobs.append(raw)
-        for kp_id, score in zip(f_ids, _dot_scores(query_blob, f_blobs, dim)):
-            if score < threshold:
-                continue
+        # 第一路：正面向量相似度（vec_kp 走子查询过滤 KNN，避免全表扫虚表）
+        for kp_id, score in _search_front_hits(
+            conn, store, card_id, group_id, query_blob, dim, blob_bytes, threshold, limit
+        ).items():
             merged[kp_id] = {
-                "front_score": float(score),
+                "front_score": score,
                 "back_score": None,
-                "matched_heading": "",
-                "matched_text": "",
+                "chunk_id": None,
             }
 
-        # 第二路：背面分块向量相似度
+        # 第二路：背面分块向量相似度（先只读向量，仅对最终命中块回表查正文）
         chunk_rows = conn.execute(
-            "SELECT c.kp_id, c.heading, c.text, e.vector "
+            "SELECT c.id, c.kp_id, e.vector "
             "FROM kp_back_chunk c "
             "JOIN kp_back_embedding e ON e.chunk_id = c.id AND e.dim = ? "
             "JOIN knowledge_point kp ON kp.id = c.kp_id "
             "WHERE kp.group_id IS ? AND kp.status != 'archived' AND kp.id != ?",
-            (dim, target["group_id"], card_id),
+            (dim, group_id, card_id),
         ).fetchall()
-        c_entries: list[tuple[int, str, str]] = []
+        c_entries: list[tuple[int, int]] = []
         c_blobs: list[bytes] = []
         for row in chunk_rows:
             raw = bytes(row["vector"])
             if len(raw) != blob_bytes:
                 continue
-            c_entries.append((int(row["kp_id"]), row["heading"] or "", row["text"] or ""))
+            c_entries.append((int(row["id"]), int(row["kp_id"])))
             c_blobs.append(raw)
-        for (kp_id, heading, text), score in zip(
+        for (chunk_id, kp_id), score in zip(
             c_entries, _dot_scores(query_blob, c_blobs, dim)
         ):
             if score < threshold:
@@ -480,20 +538,87 @@ def find_similar_cards(
                 merged[kp_id] = {
                     "front_score": None,
                     "back_score": float(score),
-                    "matched_heading": heading,
-                    "matched_text": text,
+                    "chunk_id": chunk_id,
                 }
             elif current["back_score"] is None or score > current["back_score"]:
                 current["back_score"] = float(score)
-                current["matched_heading"] = heading
-                current["matched_text"] = text
+                current["chunk_id"] = chunk_id
+
+        if not merged:
+            return {
+                "items": [],
+                "threshold": threshold,
+                "index": index_status,
+            }
+
+        # 全局 Top-limit（数学上与全量排序完全等价）
+        ranked = sorted(
+            merged.items(),
+            key=lambda kv: max(v for v in (kv[1]["front_score"], kv[1]["back_score"]) if v is not None),
+            reverse=True,
+        )[:limit]
+        top_ids = [kp_id for kp_id, _ in ranked]
+
+        # 对仅靠背面入围的候选卡补查正面分，保证双路徽标完整
+        missing_front_ids: list[int] = []
+        missing_front_blobs: list[bytes] = []
+        for kp_id, hit in ranked:
+            if hit["front_score"] is not None:
+                continue
+            raw = _load_front_vector(conn, store, kp_id, dim, blob_bytes)
+            if raw is not None:
+                missing_front_ids.append(kp_id)
+                missing_front_blobs.append(raw)
+        for kp_id, score in zip(
+            missing_front_ids, _dot_scores(query_blob, missing_front_blobs, dim)
+        ):
+            if score >= threshold:
+                merged[kp_id]["front_score"] = float(score)
+
+        # 仅回表加载最终 Top-limit 卡片元数据与命中分块文本
+        id_placeholders = ",".join("?" * len(top_ids))
+        meta_rows = conn.execute(
+            "SELECT kp.id, kp.front_md, kp.status, "
+            "length(trim(kp.back_md)) > 0 AS has_back, "
+            "m.path AS module_path, "
+            "(SELECT COUNT(*) FROM mention me WHERE me.kp_id = kp.id) AS mention_count "
+            "FROM knowledge_point kp "
+            "LEFT JOIN module m ON m.id = kp.module_id "
+            f"WHERE kp.id IN ({id_placeholders})",
+            top_ids,
+        ).fetchall()
+        meta_by_id = {int(row["id"]): dict(row) for row in meta_rows}
+
+        chunk_ids = [
+            int(hit["chunk_id"])
+            for _, hit in ranked
+            if hit["chunk_id"] is not None
+        ]
+        chunk_by_id: dict[int, tuple[str, str]] = {}
+        if chunk_ids:
+            ch_placeholders = ",".join("?" * len(chunk_ids))
+            ch_rows = conn.execute(
+                f"SELECT id, heading, text FROM kp_back_chunk WHERE id IN ({ch_placeholders})",
+                chunk_ids,
+            ).fetchall()
+            chunk_by_id = {
+                int(row["id"]): (row["heading"] or "", row["text"] or "")
+                for row in ch_rows
+            }
 
         items: list[dict] = []
-        for kp_id, hit in merged.items():
-            meta = peer_meta[kp_id]
+        for kp_id, hit in ranked:
+            meta = meta_by_id.get(kp_id)
+            if meta is None:
+                continue
             fs = hit["front_score"]
             bs = hit["back_score"]
             best = max(v for v in (fs, bs) if v is not None)
+            heading, text = (
+                chunk_by_id.get(int(hit["chunk_id"]), ("", ""))
+                if hit["chunk_id"] is not None
+                else ("", "")
+            )
             items.append(
                 {
                     "id": kp_id,
@@ -505,13 +630,13 @@ def find_similar_cards(
                     "score": round(best, 4),
                     "front_score": round(fs, 4) if fs is not None else None,
                     "back_score": round(bs, 4) if bs is not None else None,
-                    "matched_heading": hit["matched_heading"],
-                    "matched_text": hit["matched_text"],
+                    "matched_heading": heading,
+                    "matched_text": text,
                 }
             )
         items.sort(key=lambda item: item["score"], reverse=True)
         return {
-            "items": items[:limit],
+            "items": items,
             "threshold": threshold,
             "index": index_status,
         }
