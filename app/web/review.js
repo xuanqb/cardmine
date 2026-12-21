@@ -351,26 +351,50 @@ function updateBatchButtons() {
 }
 
 const STATUS_VALUES = new Set(["pending", "kept", "ignored", "all"]);
+const FILTER_KEY = "cardmine.review.filters";
 
+function readSavedFilters() {
+  try {
+    return JSON.parse(sessionStorage.getItem(FILTER_KEY) || "null");
+  } catch {
+    return null;
+  }
+}
+
+// URL 带 query 时以 query 为准；裸链接进来才退回本标签页上次的筛选条件。
 function restoreState() {
   const params = new URLSearchParams(window.location.search);
-  const status = params.get("status");
-  if (STATUS_VALUES.has(status)) state.status = status;
-  state.q = (params.get("q") || "").trim();
-  const groupId = Number(params.get("group_id"));
-  if (Number.isInteger(groupId) && groupId > 0) state.groupId = groupId;
-  const page = Number(params.get("page"));
-  if (Number.isInteger(page) && page > 1) state.page = page;
+  const saved =
+    ([...params.keys()].length
+      ? {
+          status: params.get("status"),
+          q: (params.get("q") || "").trim(),
+          groupId: params.has("group_id")
+            ? Number(params.get("group_id"))
+            : null,
+          page: Number(params.get("page") || 1),
+        }
+      : readSavedFilters()) || {};
+  if (STATUS_VALUES.has(saved.status)) state.status = saved.status;
+  if (typeof saved.q === "string") state.q = saved.q.trim();
+  if (Number.isInteger(saved.groupId) && saved.groupId > 0)
+    state.groupId = saved.groupId;
+  if (Number.isInteger(saved.page) && saved.page > 1) state.page = saved.page;
   document.getElementById("search").value = state.q;
   document.getElementById("status-filter").value = state.status;
 }
 
-function syncUrl() {
+function persistState() {
   const params = new URLSearchParams({ status: state.status });
   if (state.q) params.set("q", state.q);
   if (state.groupId !== null) params.set("group_id", String(state.groupId));
   if (state.page > 1) params.set("page", String(state.page));
   window.history.replaceState(null, "", `/review?${params.toString()}`);
+  try {
+    sessionStorage.setItem(FILTER_KEY, JSON.stringify(state));
+  } catch {
+    /* 隐私模式下忽略 */
+  }
 }
 
 async function loadGroups() {
@@ -394,8 +418,8 @@ async function loadGroups() {
   }
 }
 
-async function loadCandidates() {
-  syncUrl();
+async function loadCandidates(retried = false) {
+  persistState();
   const params = new URLSearchParams({
     page: state.page,
     page_size: state.pageSize,
@@ -405,6 +429,11 @@ async function loadCandidates() {
   if (state.groupId !== null) params.set("group_id", String(state.groupId));
   try {
     const data = await fetchJSON(`/api/dup-candidates?${params.toString()}`);
+    // 恢复到上次的页码后，队列可能已被处理变短，空页回退一次第 1 页
+    if (!retried && state.page > 1 && !data.items.length) {
+      state.page = 1;
+      return loadCandidates(true);
+    }
     renderCandidates(data);
   } catch (error) {
     showToast(error.message || "读取审核队列失败", true);
