@@ -5,4 +5,4 @@ app/cardmine/review.py 1660
 app/web/app.js 1361
 app/web/cards.js 1638
 tests/test_anki_sync.py 1201
-tests/test_review_candidates.py 1442
+tests/test_review_candidates.py 1410

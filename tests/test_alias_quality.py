@@ -20,7 +20,7 @@ from cardmine import aliases, config, db, review  # noqa: E402
 from cardmine.alias_quality import classify_alias_mode, is_alias_suspect  # noqa: E402
 from cardmine.anki import service as anki_service  # noqa: E402
 from cardmine.api import cards as cards_api, collect as collect_api  # noqa: E402
-from cardmine.collect.merge import Merger  # noqa: E402
+from cardmine.collect.merge import Merger, VectorStore  # noqa: E402
 
 TS = "2026-12-19T00:00:00+00:00"
 DIM = 4
@@ -128,14 +128,7 @@ class AliasQualityIntegrationTest(unittest.TestCase):
             (front, front, self.gid, status, TS, TS),
         ).lastrowid
         if vec is not None:
-            conn.execute(
-                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
-                (kp_id, DIM, _pack(vec)),
-            )
-            conn.execute(
-                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
-                (kp_id, front),
-            )
+            VectorStore(conn, DIM).store(kp_id, vec, front)
         return kp_id
 
     def test_match_mode_filters_exact_search_and_backfill(self):

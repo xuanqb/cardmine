@@ -286,11 +286,7 @@ class SamePostFlagTest(unittest.TestCase):
             return vec
 
         with closing(db.connect()) as conn, conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS kp_embedding "
-                "(kp_id INTEGER PRIMARY KEY REFERENCES knowledge_point(id) ON DELETE CASCADE, "
-                "dim INTEGER NOT NULL, vector BLOB NOT NULL)"
-            )
+            store = VectorStore(conn, dim)
             g1 = conn.execute(
                 "INSERT INTO module(parent_id, name, path) VALUES(NULL, 'G1', 'G1')"
             ).lastrowid
@@ -314,30 +310,9 @@ class SamePostFlagTest(unittest.TestCase):
                 "VALUES('G1卡C', 'G1卡C', ?, ?, ?)",
                 (g1, TS, TS),
             ).lastrowid
-            conn.execute(
-                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
-                (k1, dim, pack(basis(0))),
-            )
-            conn.execute(
-                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
-                (k1, "G1卡A"),
-            )
-            conn.execute(
-                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
-                (k2, dim, pack(basis(1, primary=0.96))),
-            )
-            conn.execute(
-                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
-                (k2, "G1卡B"),
-            )
-            conn.execute(
-                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
-                (k3, dim, pack(basis(63))),
-            )
-            conn.execute(
-                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
-                (k3, "G1卡C"),
-            )
+            store.store(k1, basis(0), "G1卡A")
+            store.store(k2, basis(1, primary=0.96), "G1卡B")
+            store.store(k3, basis(63), "G1卡C")
             conn.execute(
                 "INSERT INTO kp_merge_edge(source_kp_id, survivor_kp_id, action_id, created_at) "
                 "VALUES(9999, ?, 1, ?)",
@@ -360,14 +335,7 @@ class SamePostFlagTest(unittest.TestCase):
                     "VALUES(?, ?, ?, ?, ?)",
                     (f"G2卡{idx}", f"G2卡{idx}", g2, TS, TS),
                 ).lastrowid
-                conn.execute(
-                    "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
-                    (kid, dim, pack(basis(idx + 2, primary=0.97))),
-                )
-                conn.execute(
-                    "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
-                    (kid, f"G2卡{idx}"),
-                )
+                store.store(kid, basis(idx + 2, primary=0.97), f"G2卡{idx}")
 
         settings = {
             "ai_base_url": "https://example.com/v1",

@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 
 from cardmine import config, db, similar  # noqa: E402
+from cardmine.collect.merge import VectorStore  # noqa: E402
 from cardmine.main import app  # noqa: E402
 
 
@@ -76,19 +77,7 @@ class SimilarCardTest(unittest.TestCase):
             ).lastrowid
         )
         if front_vec is not None:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS kp_embedding ("
-                "kp_id INTEGER PRIMARY KEY REFERENCES knowledge_point(id) ON DELETE CASCADE, "
-                "dim INTEGER NOT NULL, vector BLOB NOT NULL)"
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
-                (kp_id, len(front_vec), _vec(front_vec)),
-            )
-            conn.execute(
-                "INSERT OR REPLACE INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
-                (kp_id, front.lower()),
-            )
+            VectorStore(conn, len(front_vec)).store(kp_id, front_vec, front.lower())
         return kp_id
 
     def test_split_back_chunks_handles_headings_html_and_code(self):

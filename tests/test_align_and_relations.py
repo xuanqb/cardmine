@@ -16,7 +16,7 @@ if str(APP_DIR) not in sys.path:
 
 from cardmine import config, db, review, review_relations  # noqa: E402
 from cardmine.collect.align import MAX_RESIDUALS, normalize_align_payload  # noqa: E402
-from cardmine.collect.merge import Merger  # noqa: E402
+from cardmine.collect.merge import Merger, VectorStore  # noqa: E402
 from cardmine.collect.service import FetchReport, _store_mentions  # noqa: E402
 from cardmine.importer.textfmt import normalize_front  # noqa: E402
 
@@ -127,14 +127,7 @@ class AlignAndRelationsIntegrationTest(unittest.TestCase):
             (front, front, gid, status, TS, TS),
         ).lastrowid
         if vec is not None:
-            conn.execute(
-                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
-                (kp_id, DIM, _pack(vec)),
-            )
-            conn.execute(
-                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
-                (kp_id, front),
-            )
+            VectorStore(conn, DIM).store(kp_id, vec, front)
         return kp_id
 
     def _insert_mention(self, conn, raw_text: str, seq: int = 1, kp_id: int | None = None, status: str = "pending") -> int:

@@ -1,4 +1,3 @@
-import struct
 import sys
 import tempfile
 import unittest
@@ -10,6 +9,7 @@ sys.path.insert(0, str(ROOT / "app"))
 
 from cardmine import config, db  # noqa: E402
 from cardmine.api.cards import CardUpdate, update_card  # noqa: E402
+from cardmine.collect.merge import VectorStore  # noqa: E402
 
 TS = "2026-11-26T00:00:00+00:00"
 
@@ -41,14 +41,7 @@ class FrontVectorTest(unittest.TestCase):
                 "VALUES('原正面', '原正面', ?, ?, ?)",
                 (group_id, TS, TS),
             ).lastrowid
-            conn.execute(
-                "INSERT INTO kp_embedding(kp_id, dim, vector) VALUES(?, 4, ?)",
-                (self.kp_id, struct.pack("4f", 0.1, 0.2, 0.3, 0.4)),
-            )
-            conn.execute(
-                "INSERT INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
-                (self.kp_id, "原正面"),
-            )
+            VectorStore(conn, 4).store(self.kp_id, [0.1, 0.2, 0.3, 0.4], "原正面")
 
     def _restore_config(self):
         (
@@ -60,8 +53,10 @@ class FrontVectorTest(unittest.TestCase):
 
     def _embedding_rows(self) -> int:
         with closing(db.connect()) as conn:
+            store = VectorStore(conn, 4)
+            table = "vec_kp" if store.kind == "vec" else "kp_embedding"
             return conn.execute(
-                "SELECT COUNT(*) AS value FROM kp_embedding WHERE kp_id = ?",
+                f"SELECT COUNT(*) AS value FROM {table} WHERE kp_id = ?",
                 (self.kp_id,),
             ).fetchone()["value"]
 
