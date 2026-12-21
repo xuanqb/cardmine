@@ -387,6 +387,116 @@ class SplitCardTest(unittest.TestCase):
                 conn.execute("SELECT 1 FROM mention WHERE id = ?", (copied,)).fetchone()
             )
 
+    def test_split_invalidates_pending_candidates_and_undo_restores(self):
+        seed = self._seed("线程池的工作原理和核心参数是什么？")
+        with closing(db.connect()) as conn, conn:
+            d_front = "线程池的工作流程是什么？"
+            d_id = conn.execute(
+                "INSERT INTO knowledge_point"
+                "(front_md, front_norm, group_id, status, created_at, updated_at) "
+                "VALUES(?, ?, ?, 'ready', ?, ?)",
+                (d_front, normalize_front(d_front), seed["group_id"], TS, TS),
+            ).lastrowid
+            other_front = "阻塞队列有哪些？"
+            other_id = conn.execute(
+                "INSERT INTO knowledge_point"
+                "(front_md, front_norm, group_id, status, created_at, updated_at) "
+                "VALUES(?, ?, ?, 'ready', ?, ?)",
+                (other_front, normalize_front(other_front), seed["group_id"], TS, TS),
+            ).lastrowid
+            pending_mention_id = conn.execute(
+                "INSERT INTO mention"
+                "(post_id, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 9, '原话', ?, 'pending', ?)",
+                (seed["post_id"], seed["kp_id"], TS),
+            ).lastrowid
+            cand_ad = conn.execute(
+                "INSERT INTO dup_candidate"
+                "(left_kp_id, right_kp_id, mention_id, score, reason, status, created_at) "
+                "VALUES(?, ?, ?, 0.9, '旧候选 A-D', 'pending', ?)",
+                (seed["kp_id"], d_id, pending_mention_id, TS),
+            ).lastrowid
+            cand_kept = conn.execute(
+                "INSERT INTO dup_candidate"
+                "(left_kp_id, right_kp_id, mention_id, score, reason, status, created_at) "
+                "VALUES(?, ?, NULL, 0.85, '历史已处理', 'kept', ?)",
+                (seed["kp_id"], other_id, TS),
+            ).lastrowid
+
+        result = review.split_card(
+            seed["kp_id"],
+            [
+                {"front_md": "线程池的核心参数有哪些？"},
+                {"front_md": d_front, "target_kp_id": d_id},
+            ],
+            bind_index=0,
+        )
+
+        with closing(db.connect()) as conn:
+            self.assertIsNone(
+                conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (cand_ad,)).fetchone(),
+                "拆卡后原卡 A 的待审候选应被清理",
+            )
+            self.assertIsNotNone(
+                conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (cand_kept,)).fetchone(),
+                "已处理的历史候选应保留",
+            )
+            self.assertEqual(
+                conn.execute("SELECT status FROM mention WHERE id = ?", (pending_mention_id,)).fetchone()["status"],
+                "attached",
+                "失去待审候选的 pending 提及应收敛为 attached",
+            )
+
+        review.undo_action(result["action_id"])
+
+        with closing(db.connect()) as conn:
+            restored = conn.execute("SELECT status, mention_id FROM dup_candidate WHERE id = ?", (cand_ad,)).fetchone()
+            self.assertIsNotNone(restored)
+            self.assertEqual(restored["status"], "pending")
+            self.assertEqual(restored["mention_id"], pending_mention_id)
+            self.assertEqual(
+                conn.execute("SELECT status FROM mention WHERE id = ?", (pending_mention_id,)).fetchone()["status"],
+                "pending",
+            )
+
+    def test_undo_split_skips_candidate_when_peer_card_deleted(self):
+        seed = self._seed("线程池的工作原理和核心参数是什么？")
+        with closing(db.connect()) as conn, conn:
+            d_id = conn.execute(
+                "INSERT INTO knowledge_point"
+                "(front_md, front_norm, group_id, status, created_at, updated_at) "
+                "VALUES('另一张卡？', '另一张卡', ?, 'ready', ?, ?)",
+                (seed["group_id"], TS, TS),
+            ).lastrowid
+            cand_id = conn.execute(
+                "INSERT INTO dup_candidate"
+                "(left_kp_id, right_kp_id, mention_id, score, reason, status, created_at) "
+                "VALUES(?, ?, NULL, 0.9, '旧候选', 'pending', ?)",
+                (seed["kp_id"], d_id, TS),
+            ).lastrowid
+
+        result = review.split_card(
+            seed["kp_id"],
+            [
+                {"front_md": "线程池的核心参数有哪些？"},
+                {"front_md": "线程池的工作流程是什么？"},
+            ],
+            bind_index=0,
+        )
+        with closing(db.connect()) as conn, conn:
+            conn.execute("DELETE FROM knowledge_point WHERE id = ?", (d_id,))
+
+        review.undo_action(result["action_id"])
+
+        with closing(db.connect()) as conn:
+            self.assertIsNone(
+                conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (cand_id,)).fetchone()
+            )
+            self.assertEqual(
+                conn.execute("SELECT front_md FROM knowledge_point WHERE id = ?", (seed["kp_id"],)).fetchone()["front_md"],
+                "线程池的工作原理和核心参数是什么？",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

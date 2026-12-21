@@ -105,6 +105,83 @@ class FrontVectorTest(unittest.TestCase):
             ids = [row["id"] for row in VectorStore(conn, 4).missing(10)]
         self.assertNotIn(self.kp_id, ids)
 
+    def test_front_change_invalidates_pending_candidates(self):
+        with closing(db.connect()) as conn, conn:
+            group_id = conn.execute(
+                "SELECT group_id FROM knowledge_point WHERE id = ?", (self.kp_id,)
+            ).fetchone()["group_id"]
+            other_id = conn.execute(
+                "INSERT INTO knowledge_point"
+                "(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('对照卡', '对照卡', ?, ?, ?)",
+                (group_id, TS, TS),
+            ).lastrowid
+            feed_id = conn.execute(
+                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
+                "VALUES('manual://group/test', 'F', 0, 60, ?)",
+                (group_id,),
+            ).lastrowid
+            post_id = conn.execute(
+                "INSERT INTO post(guid, feed_id, title, fetched_at) VALUES('g1', ?, 't1', ?)",
+                (feed_id, TS),
+            ).lastrowid
+            mention_id = conn.execute(
+                "INSERT INTO mention(post_id, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 1, '原话', ?, 'pending', ?)",
+                (post_id, self.kp_id, TS),
+            ).lastrowid
+            pending_cand = conn.execute(
+                "INSERT INTO dup_candidate"
+                "(left_kp_id, right_kp_id, mention_id, score, reason, status, created_at) "
+                "VALUES(?, ?, ?, 0.9, '待审', 'pending', ?)",
+                (self.kp_id, other_id, mention_id, TS),
+            ).lastrowid
+            kept_cand = conn.execute(
+                "INSERT INTO dup_candidate"
+                "(left_kp_id, right_kp_id, mention_id, score, reason, status, created_at) "
+                "VALUES(?, ?, NULL, 0.88, '已保留', 'kept', ?)",
+                (self.kp_id, other_id, TS),
+            ).lastrowid
+
+        update_card(self.kp_id, CardUpdate(front_md="改写后的正面"))
+
+        with closing(db.connect()) as conn:
+            self.assertIsNone(
+                conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (pending_cand,)).fetchone()
+            )
+            self.assertIsNotNone(
+                conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (kept_cand,)).fetchone()
+            )
+            self.assertEqual(
+                conn.execute("SELECT status FROM mention WHERE id = ?", (mention_id,)).fetchone()["status"],
+                "attached",
+            )
+
+    def test_unchanged_front_keeps_pending_candidates(self):
+        with closing(db.connect()) as conn, conn:
+            group_id = conn.execute(
+                "SELECT group_id FROM knowledge_point WHERE id = ?", (self.kp_id,)
+            ).fetchone()["group_id"]
+            other_id = conn.execute(
+                "INSERT INTO knowledge_point"
+                "(front_md, front_norm, group_id, created_at, updated_at) "
+                "VALUES('对照卡', '对照卡', ?, ?, ?)",
+                (group_id, TS, TS),
+            ).lastrowid
+            pending_cand = conn.execute(
+                "INSERT INTO dup_candidate"
+                "(left_kp_id, right_kp_id, mention_id, score, reason, status, created_at) "
+                "VALUES(?, ?, NULL, 0.9, '待审', 'pending', ?)",
+                (self.kp_id, other_id, TS),
+            ).lastrowid
+
+        update_card(self.kp_id, CardUpdate(front_md="原正面 ", back_md="新背面"))
+
+        with closing(db.connect()) as conn:
+            self.assertIsNotNone(
+                conn.execute("SELECT 1 FROM dup_candidate WHERE id = ?", (pending_cand,)).fetchone()
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

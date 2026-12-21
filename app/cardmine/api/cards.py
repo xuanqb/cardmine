@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import aliases, groups, review, similar
+from .. import aliases, groups, review, review_relations, similar
 from ..ai import split as ai_split
 from ..anki.service import delete_target_notes
 from ..collect.merge import drop_vectors
@@ -736,6 +736,7 @@ def update_card(
             )
             if front_changed:
                 drop_vectors(conn, card_id)
+                review_relations.invalidate_pending_candidates(conn, card_id)
             if effective_status == "archived" or (back_changed and not new_back_nonempty):
                 similar.delete_back_chunks(conn, card_id)
             if target_group != current["group_id"]:

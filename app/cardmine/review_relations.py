@@ -14,11 +14,94 @@ from .importer.textfmt import normalize_front
 from .review import (
     ReviewError,
     _attach_orphan_pending_mentions,
-    _copy_mentions,
     _move_mentions,
     _resolve,
+    _restore,
     _snapshot,
 )
+
+
+def _copy_mentions(conn, mentions: list[dict], kp_id: int) -> list[int]:
+    """把原卡的提及复制到目标卡；同一子篇的同一句话在同一张卡上只保留一条。"""
+    created: list[int] = []
+    for row in mentions:
+        unit_no = int(row.get("unit_no") or 0)
+        exists = conn.execute(
+            "SELECT 1 FROM mention WHERE post_id = ? AND unit_no = ? "
+            "AND raw_text = ? AND kp_id = ?",
+            (row["post_id"], unit_no, row["raw_text"], kp_id),
+        ).fetchone()
+        if exists is not None:
+            continue
+        cursor = conn.execute(
+            "INSERT INTO mention"
+            "(post_id, unit_no, seq, raw_text, context_md, "
+            " kp_id, status, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, 'attached', ?)",
+            (
+                row["post_id"],
+                unit_no,
+                row["seq"],
+                row["raw_text"],
+                row["context_md"],
+                kp_id,
+                row["created_at"],
+            ),
+        )
+        created.append(cursor.lastrowid)
+    return created
+
+
+def invalidate_pending_candidates(conn, card_id: int) -> tuple[list[dict], list[dict]]:
+    """删除涉及指定卡片的待审核重复候选，并收敛失去候选的 pending 提及。
+
+    返回 (被删候选快照, 受影响的 pending 提及快照)，供拆卡等可撤销动作写入 review_action。
+    """
+    pending = _snapshot(
+        conn,
+        "dup_candidate",
+        "WHERE status = 'pending' AND (left_kp_id = ? OR right_kp_id = ?)",
+        (card_id, card_id),
+    )
+    if not pending:
+        return [], []
+    mention_ids = sorted(
+        {int(cand["mention_id"]) for cand in pending if cand.get("mention_id") is not None}
+    )
+    pending_mentions = (
+        _snapshot(
+            conn,
+            "mention",
+            f"WHERE status = 'pending' AND id IN ({', '.join('?' for _ in mention_ids)})",
+            tuple(mention_ids),
+        )
+        if mention_ids
+        else []
+    )
+    conn.execute(
+        "DELETE FROM dup_candidate "
+        "WHERE status = 'pending' AND (left_kp_id = ? OR right_kp_id = ?)",
+        (card_id, card_id),
+    )
+    _attach_orphan_pending_mentions(conn)
+    return pending, pending_mentions
+
+
+def restore_candidate_if_valid(conn, snapshot: dict) -> None:
+    """仅当两端卡片仍存在时恢复候选；引用提及已被删时置空 mention_id。"""
+    restored = dict(snapshot)
+    for col in ("left_kp_id", "right_kp_id"):
+        kp_id = restored.get(col)
+        if kp_id is not None and not conn.execute(
+            "SELECT 1 FROM knowledge_point WHERE id = ?", (kp_id,)
+        ).fetchone():
+            return
+    mention_id = restored.get("mention_id")
+    if mention_id is not None and not conn.execute(
+        "SELECT 1 FROM mention WHERE id = ?", (mention_id,)
+    ).fetchone():
+        restored["mention_id"] = None
+    _restore(conn, "dup_candidate", restored, "id")
 
 
 def attach_and_split(

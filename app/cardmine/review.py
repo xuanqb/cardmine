@@ -823,39 +823,9 @@ SPLIT_MIN_ITEMS = 2
 SPLIT_MAX_ITEMS = 10
 
 
-def _copy_mentions(conn, mentions: list[dict], kp_id: int) -> list[int]:
-    """把原卡的提及复制到目标卡；同一子篇的同一句话在同一张卡上只保留一条。"""
-    created: list[int] = []
-    for row in mentions:
-        unit_no = int(row.get("unit_no") or 0)
-        exists = conn.execute(
-            "SELECT 1 FROM mention WHERE post_id = ? AND unit_no = ? "
-            "AND raw_text = ? AND kp_id = ?",
-            (row["post_id"], unit_no, row["raw_text"], kp_id),
-        ).fetchone()
-        if exists is not None:
-            continue
-        cursor = conn.execute(
-            "INSERT INTO mention"
-            "(post_id, unit_no, seq, raw_text, context_md, "
-            " kp_id, status, created_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, 'attached', ?)",
-            (
-                row["post_id"],
-                unit_no,
-                row["seq"],
-                row["raw_text"],
-                row["context_md"],
-                kp_id,
-                row["created_at"],
-            ),
-        )
-        created.append(cursor.lastrowid)
-    return created
-
-
 def split_card(card_id: int, items: list[dict], bind_index: int = 0) -> dict:
     """把一张复合卡拆成多张单考点卡；绑定行沿用原卡，其余行新建或并入同问法卡。"""
+    from .review_relations import _copy_mentions, invalidate_pending_candidates
     if not SPLIT_MIN_ITEMS <= len(items) <= SPLIT_MAX_ITEMS:
         raise ReviewError(f"拆卡需要 {SPLIT_MIN_ITEMS}–{SPLIT_MAX_ITEMS} 张子卡")
     if not 0 <= bind_index < len(items):
@@ -960,10 +930,13 @@ def split_card(card_id: int, items: list[dict], bind_index: int = 0) -> dict:
                 created_ids.append(target_id)
             copied_mention_ids.extend(_copy_mentions(conn, mentions, target_id))
 
+        pending_candidates, pending_mentions = invalidate_pending_candidates(conn, card_id)
         payload = {
             "action": "split_cards",
             "card_id": card_id,
             "kps": [dict(original)],
+            "mentions": pending_mentions,
+            "candidates": pending_candidates,
             "created_ids": created_ids,
             "copied_mention_ids": copied_mention_ids,
             "merged_into": merged_into,
@@ -1152,8 +1125,9 @@ def undo_action(action_id: int) -> dict:
                 restored["pushed_back_hash"] = None
                 restored["force_push"] = 1
             _restore_sync(conn, restored)
+        from .review_relations import restore_candidate_if_valid
         for snapshot in payload.get("candidates") or []:
-            _restore(conn, "dup_candidate", snapshot, "id")
+            restore_candidate_if_valid(conn, snapshot)
 
         candidate = payload.get("candidate")
         if candidate:
