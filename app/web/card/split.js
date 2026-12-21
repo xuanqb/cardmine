@@ -4,6 +4,7 @@ const splitOpen = document.getElementById("split-open");
 const splitModal = document.getElementById("split-modal");
 const splitRows = document.getElementById("split-rows");
 const splitAiNote = document.getElementById("split-ai-note");
+const splitSummary = document.getElementById("split-summary");
 const splitRefineBox = document.getElementById("split-refine-box");
 const splitChatLog = document.getElementById("split-chat-log");
 const splitRefineInput = document.getElementById("split-refine-input");
@@ -87,30 +88,69 @@ function syncAiControls() {
 
 function syncBindTargets() {
   const rows = [...splitRows.querySelectorAll(".split-row")];
-  rows.forEach((row) => {
+  let boundIndex = -1;
+  let mergeCount = 0;
+  let createCount = 0;
+
+  rows.forEach((row, idx) => {
     const isBound = Boolean(row.querySelector('input[type="radio"]')?.checked);
     const select = row.querySelector(".split-target-select");
     const reason = row.querySelector(".split-match-reason");
+    const statePill = row.querySelector(".split-state-pill");
+    const exactId = row.dataset.exactKpId;
+    const isConflict = isBound && Boolean(exactId);
+    const selectedTarget = !isBound && select ? select.value : "";
+
+    row.classList.toggle("is-bound", isBound && !isConflict);
+    row.classList.toggle("is-merge", Boolean(selectedTarget));
+    row.classList.toggle("is-conflict", isConflict);
+
+    if (isBound) {
+      boundIndex = idx;
+    } else if (selectedTarget) {
+      mergeCount += 1;
+    } else {
+      createCount += 1;
+    }
+
     if (select) {
       select.disabled = isBound;
     }
+    if (statePill) {
+      if (isConflict) {
+        statePill.textContent = `与 #${exactId} 重复`;
+      } else if (isBound) {
+        statePill.textContent = "沿用原卡";
+      } else if (selectedTarget) {
+        statePill.textContent = `并入 #${selectedTarget}`;
+      } else {
+        statePill.textContent = "新建草稿";
+      }
+    }
     if (reason) {
       const base = reason.dataset.baseReason || "";
-      const exactId = row.dataset.exactKpId;
-      if (isBound && exactId) {
-        reason.textContent = `这一行与已有卡 #${exactId} 问法重复，建议改选其他行保留原卡`;
+      if (isConflict) {
+        reason.textContent = `这一行与已有卡 #${exactId} 问法重复，提交时会自动改选其他行或提示更换`;
       } else {
-        reason.textContent = isBound ? "保留原卡时不并入其他卡" : base;
+        reason.textContent = isBound ? "" : base;
       }
       reason.hidden = !reason.textContent;
     }
   });
+
+  if (splitSummary) {
+    const parts = [`共 ${rows.length} 张`];
+    if (boundIndex >= 0) parts.push(`保留 #${boundIndex + 1}`);
+    if (createCount > 0) parts.push(`新建 ${createCount}`);
+    if (mergeCount > 0) parts.push(`并入 ${mergeCount}`);
+    splitSummary.textContent = parts.join(" · ");
+  }
 }
 
 function renumberSplitRows() {
   const rows = [...splitRows.querySelectorAll(".split-row")];
   rows.forEach((row, idx) => {
-    row.querySelector(".split-row-index").textContent = `第 ${idx + 1} 张`;
+    row.querySelector(".split-row-index").textContent = `#${idx + 1}`;
     const radio = row.querySelector('input[type="radio"]');
     radio.value = String(idx);
   });
@@ -131,8 +171,7 @@ function formatCandidateLabel(cand) {
 }
 
 function renderRowMatch(row, options = {}) {
-  row.querySelector(".split-match")?.remove();
-  row.querySelector(".split-match-reason")?.remove();
+  row.querySelector(".split-match-area")?.remove();
   delete row.dataset.exactKpId;
   delete row.dataset.recommendedTargetId;
 
@@ -146,12 +185,15 @@ function renderRowMatch(row, options = {}) {
   }
   if (candidates.length === 0) return;
 
+  const matchArea = document.createElement("div");
+  matchArea.className = "split-match-area";
+
   const matchBox = document.createElement("div");
   matchBox.className = "split-match";
 
   const matchLabel = document.createElement("span");
   matchLabel.className = "split-match-label";
-  matchLabel.textContent = "已有卡";
+  matchLabel.textContent = "命中已有卡";
 
   const select = document.createElement("select");
   select.className = "split-target-select";
@@ -166,9 +208,10 @@ function renderRowMatch(row, options = {}) {
   ) {
     select.value = String(preferred);
   }
+  select.addEventListener("change", syncBindTargets);
 
   matchBox.append(matchLabel, select);
-  row.append(matchBox);
+  matchArea.append(matchBox);
 
   const reasonText = (options.match_reason || "").trim();
   const reasonEl = document.createElement("p");
@@ -176,7 +219,9 @@ function renderRowMatch(row, options = {}) {
   reasonEl.dataset.baseReason = reasonText;
   reasonEl.textContent = reasonText;
   reasonEl.hidden = !reasonText;
-  row.append(reasonEl);
+  matchArea.append(reasonEl);
+
+  row.append(matchArea);
 }
 
 function addSplitRow(front = "", back = "", options = {}) {
@@ -198,6 +243,9 @@ function addSplitRow(front = "", back = "", options = {}) {
   radio.addEventListener("change", syncBindTargets);
   keep.append(radio, document.createTextNode("保留原卡"));
 
+  const statePill = document.createElement("span");
+  statePill.className = "split-state-pill";
+
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "ghost split-row-remove";
@@ -216,7 +264,7 @@ function addSplitRow(front = "", back = "", options = {}) {
     renumberSplitRows();
   });
 
-  head.append(index, keep, remove);
+  head.append(index, keep, statePill, remove);
 
   const frontEl = document.createElement("input");
   frontEl.type = "text";
@@ -339,17 +387,14 @@ export function initSplitModal({ getBack, markClean }) {
       ];
       renderChatLog();
 
-      const parts = [
-        result.reason
-          ? `AI 建议：${result.reason}`
-          : `已生成 ${suggested.length} 条建议`,
-      ];
       if (result.vector_error) {
-        parts.push(
-          `（向量召回不可用，已仅做精确匹配：${result.vector_error}）`,
+        showAiNote(
+          `向量召回不可用，已仅做精确匹配：${result.vector_error}`,
+          true,
         );
+      } else {
+        showAiNote("");
       }
-      showAiNote(parts.join(" "), Boolean(result.vector_error));
       splitRefineInput.focus();
     } catch (error) {
       if (token !== requestToken) return;
@@ -419,16 +464,13 @@ export function initSplitModal({ getBack, markClean }) {
           ? `当前只剩 1 条，无法直接拆卡（至少需要 2 张）：${result.reason}`
           : "当前只剩 1 条，无法直接拆卡（至少需要 2 张）。";
         showAiNote(msg, true);
+      } else if (result.vector_error) {
+        showAiNote(
+          `向量召回不可用，已仅做精确匹配：${result.vector_error}`,
+          true,
+        );
       } else {
-        const parts = [
-          result.reason ? `已调整：${result.reason}` : "已调整拆法",
-        ];
-        if (result.vector_error) {
-          parts.push(
-            `（向量召回不可用，已仅做精确匹配：${result.vector_error}）`,
-          );
-        }
-        showAiNote(parts.join(" "), Boolean(result.vector_error));
+        showAiNote("");
       }
       splitRefineInput.focus();
     } catch (error) {

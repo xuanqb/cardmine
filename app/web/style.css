@@ -3964,75 +3964,251 @@ button.mention-locate {
 /* ---------- 拆卡 Modal ---------- */
 
 .split-modal {
-  width: min(720px, 100%);
+  display: flex;
+  flex-direction: column;
+  width: min(820px, 100%);
+  max-height: min(86vh, 780px);
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.split-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px 22px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.split-title-group {
+  min-width: 0;
+}
+
+.split-title-group h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.split-subtitle {
+  margin: 3px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.split-head-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.split-ai-btn {
+  padding: 6px 11px;
+  font-size: 12px;
+  background: var(--info-soft);
+  border-color: rgba(37, 99, 235, 0.25);
+  color: var(--info);
+  font-weight: 600;
+}
+
+.split-tool-btn {
+  padding: 6px 11px;
+  font-size: 12px;
+}
+
+.split-ai-btn:hover:not(:disabled) {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.4);
+}
+
+.split-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 22px;
+  overflow-y: auto;
 }
 
 .split-rows {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-bottom: 12px;
 }
 
 .split-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 12px 14px;
   border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-muted);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.split-row.is-bound {
+  border-color: rgba(5, 150, 105, 0.35);
+  box-shadow:
+    inset 3px 0 0 var(--brand),
+    var(--shadow-xs);
+}
+
+.split-row.is-merge {
+  border-color: rgba(37, 99, 235, 0.3);
+  box-shadow:
+    inset 3px 0 0 var(--info),
+    var(--shadow-xs);
+}
+
+.split-row.is-conflict {
+  border-color: rgba(180, 83, 9, 0.45);
+  box-shadow:
+    inset 3px 0 0 var(--warning),
+    var(--shadow-xs);
 }
 
 .split-row-head {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--text-muted);
   font-size: 12px;
 }
 
 .split-row-index {
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .split-keep {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  padding: 2px 9px 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
   cursor: pointer;
+  user-select: none;
+}
+
+.split-keep input {
+  margin: 0;
+  accent-color: var(--brand);
+}
+
+.split-row.is-bound .split-keep {
+  border-color: rgba(5, 150, 105, 0.3);
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+  font-weight: 600;
+}
+
+.split-state-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.split-row.is-merge .split-state-pill {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.split-row.is-bound .split-state-pill {
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+}
+
+.split-row.is-conflict .split-state-pill {
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .split-row-remove {
   margin-left: auto;
   padding: 2px 8px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
   font-size: 12px;
 }
 
-.split-front,
-.split-back {
+.split-row-remove:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.split-front {
   width: 100%;
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .split-back {
-  resize: vertical;
+  width: 100%;
+  min-height: 46px;
+  background: var(--surface-muted);
   font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.split-back:focus {
+  background: var(--surface);
 }
 
 .split-ai-note {
-  margin: 0 0 10px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--surface-muted);
-  color: var(--text-muted);
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  border-radius: 8px;
+  background: var(--info-soft);
+  color: var(--text-secondary);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 .split-ai-note.warn {
-  border-color: color-mix(in srgb, var(--warning, #d97706) 45%, var(--border));
-  color: var(--text);
+  border-color: rgba(180, 83, 9, 0.3);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.split-match-area {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
 }
 
 .split-match {
@@ -4043,58 +4219,109 @@ button.mention-locate {
 
 .split-match-label {
   flex: none;
-  color: var(--text-muted);
-  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--info-soft);
+  color: var(--info);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .split-target-select {
   flex: 1;
   min-width: 0;
+  padding: 5px 28px 5px 10px;
   font-size: 12px;
 }
 
 .split-match-reason {
   margin: 0;
+  padding-left: 2px;
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1.4;
 }
 
+.split-row.is-conflict .split-match-reason {
+  color: var(--warning);
+  font-weight: 500;
+}
+
 .split-refine-box {
-  margin: 0 0 10px;
-  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   background: var(--surface);
+}
+
+.split-refine-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.split-refine-label {
+  flex: none;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.split-refine-hint {
+  color: var(--text-muted);
+  font-size: 11px;
 }
 
 .split-chat-log {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 110px;
-  margin: 0 0 8px;
-  padding: 0;
+  max-height: 132px;
+  margin: 0;
+  padding: 8px;
   overflow-y: auto;
   list-style: none;
+  border-radius: 8px;
+  background: var(--surface-muted);
   font-size: 12px;
   line-height: 1.45;
 }
 
 .split-chat-item {
-  display: flex;
+  display: inline-flex;
+  align-items: baseline;
   gap: 6px;
-  color: var(--text-muted);
+  max-width: 92%;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+
+.split-chat-item.assistant {
+  align-self: flex-start;
 }
 
 .split-chat-item.user {
+  align-self: flex-end;
+  border-color: rgba(37, 99, 235, 0.22);
+  background: var(--info-soft);
   color: var(--text);
 }
 
 .split-chat-role {
   flex: none;
-  min-width: 18px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.split-chat-item.user .split-chat-role {
+  color: var(--info);
 }
 
 .split-refine-bar {
@@ -4109,18 +4336,53 @@ button.mention-locate {
   font-size: 12px;
 }
 
+.split-refine-bar button {
+  flex: none;
+  padding: 6px 14px;
+  font-size: 12px;
+}
+
+.split-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 22px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+
+.split-footer-meta {
+  min-width: 0;
+}
+
+.split-summary {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 .split-error {
-  margin: 0 0 10px;
+  margin: 2px 0 0;
   color: var(--danger);
   font-size: 12px;
 }
 
 .split-actions {
+  flex: none;
   align-items: center;
 }
 
-.split-spacer {
-  flex: 1;
+@media (max-width: 640px) {
+  .split-head,
+  .split-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .split-head-tools,
+  .split-actions {
+    justify-content: flex-end;
+  }
 }
 
 /* ---------- 设置 / 同步 / 冲突 / 维护 ---------- */
