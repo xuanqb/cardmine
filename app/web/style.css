@@ -4019,6 +4019,47 @@ button.mention-locate {
   font-family: inherit;
 }
 
+.split-ai-note {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-muted);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.split-ai-note.warn {
+  border-color: color-mix(in srgb, var(--warning, #d97706) 45%, var(--border));
+  color: var(--text);
+}
+
+.split-match {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.split-match-label {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.split-target-select {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.split-match-reason {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .split-error {
   margin: 0 0 10px;
   color: var(--danger);

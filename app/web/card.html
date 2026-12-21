@@ -557,14 +557,17 @@
       >
         <h2 id="split-title">拆卡</h2>
         <p class="modal-hint">
-          一张卡只放一个考点。每行填一个子考点的正面，背面可留空稍后补；选中一行保留原卡，
-          它会继续持有原来的出现次数、AI
-          对话与创建时间。与组内已有卡问法完全相同的行不会新建，只把这次出现并入那张卡。
+          一张卡只放一个考点。可手工填写，或点「AI
+          拆卡」生成建议并匹配同组已有卡；
+          选中一行保留原卡，它会继续持有原来的出现次数、AI 对话与创建时间。
+          非保留行可选择并入已有卡（仅复制提及），未选且问法相同的行仍会自动并入。
         </p>
+        <p class="split-ai-note" id="split-ai-note" hidden></p>
         <div class="split-rows" id="split-rows"></div>
         <p class="split-error" id="split-error" hidden></p>
         <div class="modal-actions split-actions">
           <button type="button" class="ghost" id="split-add">加一行</button>
+          <button type="button" class="ghost" id="split-ai">AI 拆卡</button>
           <span class="split-spacer"></span>
           <button type="button" class="ghost" id="split-cancel">取消</button>
           <button type="button" id="split-confirm">确认拆卡</button>

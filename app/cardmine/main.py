@@ -9,6 +9,7 @@ from . import config
 from .api import (
     ai_chat_router,
     anki_router,
+    card_split_router,
     cards_router,
     collect_router,
     export_router,
@@ -54,6 +55,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="cardmine", version=config.APP_VERSION, lifespan=lifespan)
 app.include_router(ai_chat_router)
 app.include_router(anki_router)
+app.include_router(card_split_router)
 app.include_router(cards_router)
 app.include_router(collect_router)
 app.include_router(export_router)

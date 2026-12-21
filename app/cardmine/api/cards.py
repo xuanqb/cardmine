@@ -8,11 +8,13 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import aliases, groups, review
+from ..ai import split as ai_split
 from ..anki.service import delete_target_notes
 from ..collect.merge import drop_vectors
 from ..db import connect, utc_now
 from ..importer.textfmt import normalize_front
 from ..search import like_escape, split_terms, term_filter
+from .settings import load_settings
 
 router = APIRouter(prefix="/api", tags=["cards"])
 
@@ -395,6 +397,8 @@ def _fetch_detail(conn: sqlite3.Connection, card_id: int) -> dict:
     ).fetchall()
 
     detail = dict(row)
+    settings = load_settings()
+    detail["ai_configured"] = ai_split.client_for(settings).configured
     detail["ai_stale"] = bool(
         (detail.get("ai_back_md") or "").strip()
         and detail.get("ai_front_norm")
@@ -682,32 +686,6 @@ def mark_cards_ready(payload: CardReady) -> dict:
         "skipped_ids": skipped,
         "failed": [{"id": card_id, "reason": "卡片不存在"} for card_id in missing],
     }
-
-
-class SplitItem(BaseModel):
-    front_md: str = Field(min_length=1)
-    back_md: str | None = None
-
-
-class CardSplit(BaseModel):
-    items: list[SplitItem] = Field(min_length=2, max_length=10)
-    bind_index: int = Field(0, ge=0)
-
-
-@router.post("/cards/{card_id}/split")
-def split_card(card_id: int, payload: CardSplit) -> dict:
-    try:
-        result = review.split_card(
-            card_id,
-            [item.model_dump() for item in payload.items],
-            payload.bind_index,
-        )
-    except review.ReviewError as exc:
-        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
-
-    with closing(connect()) as conn:
-        result["card"] = _fetch_detail(conn, card_id)
-    return result
 
 
 class CardUpdate(BaseModel):
