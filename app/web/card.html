@@ -313,6 +313,28 @@
               </details>
             </section>
 
+            <section class="info-section" id="similar-section">
+              <details class="info-details" id="similar-details">
+                <summary class="info-summary">
+                  <span>相似卡</span>
+                  <span class="tree-count" id="similar-count" hidden>0</span>
+                </summary>
+                <div class="similar-toolbar">
+                  <span class="variant-meta" id="similar-status"
+                    >展开后查找同组相似卡</span
+                  >
+                  <button
+                    type="button"
+                    class="ghost similar-refresh"
+                    id="similar-refresh"
+                  >
+                    刷新索引
+                  </button>
+                </div>
+                <ul class="alias-list similar-list" id="similar-list"></ul>
+              </details>
+            </section>
+
             <section class="info-section" id="conflict-section" hidden>
               <h3>同步冲突</h3>
               <p class="muted alias-hint">

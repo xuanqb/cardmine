@@ -1,0 +1,312 @@
+import struct
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+from cardmine import config, db, similar  # noqa: E402
+from cardmine.main import app  # noqa: E402
+
+
+def _vec(values: list[float]) -> bytes:
+    return struct.pack(f"{len(values)}f", *values)
+
+
+def _fake_settings(embedding_configured: bool = True, dim: int = 4) -> dict:
+    return {
+        "ai_base_url": "http://127.0.0.1:9/v1",
+        "ai_api_key": "k",
+        "ai_chat_model": "m",
+        "ai_embedding_base_url": "http://127.0.0.1:9/v1" if embedding_configured else "",
+        "ai_embedding_api_key": "k" if embedding_configured else "",
+        "ai_embedding_model": "emb" if embedding_configured else "",
+        "ai_embedding_dim": dim,
+        "ai_disable_thinking": True,
+        "ai_thinking_param_mode": "chat_template_kwargs",
+    }
+
+
+class SimilarCardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self._patches = [
+            mock.patch.object(config, "DATA_DIR", root),
+            mock.patch.object(config, "DB_PATH", root / "cardmine.db"),
+            mock.patch.object(config, "MEDIA_DIR", root / "media"),
+            mock.patch.object(config, "SCHEDULER_ENABLED", False),
+        ]
+        for patcher in self._patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        db.init_db()
+
+    def _insert_group(self, conn, name: str, path: str) -> int:
+        return int(
+            conn.execute(
+                "INSERT INTO module(parent_id, name, path, created_by) VALUES(NULL, ?, ?, 'manual')",
+                (name, path),
+            ).lastrowid
+        )
+
+    def _insert_card(
+        self,
+        conn,
+        front: str,
+        back: str,
+        group_id: int,
+        status: str = "ready",
+        front_vec: list[float] | None = None,
+    ) -> int:
+        now = db.utc_now()
+        kp_id = int(
+            conn.execute(
+                "INSERT INTO knowledge_point"
+                "(front_md, back_md, front_norm, module_id, group_id, status, origin, created_at, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, 'manual', ?, ?)",
+                (front, back, front.lower(), group_id, group_id, status, now, now),
+            ).lastrowid
+        )
+        if front_vec is not None:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS kp_embedding ("
+                "kp_id INTEGER PRIMARY KEY REFERENCES knowledge_point(id) ON DELETE CASCADE, "
+                "dim INTEGER NOT NULL, vector BLOB NOT NULL)"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO kp_embedding(kp_id, dim, vector) VALUES(?, ?, ?)",
+                (kp_id, len(front_vec), _vec(front_vec)),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO kp_embedding_meta(kp_id, front_norm) VALUES(?, ?)",
+                (kp_id, front.lower()),
+            )
+        return kp_id
+
+    def test_split_back_chunks_handles_headings_html_and_code(self):
+        back = (
+            "# 典型回答\n\n"
+            "<font style='color:red'>B+ 树所有数据都在叶子节点，且叶子节点之间用双向链表相连。</font>\n\n"
+            "![](abc.png)\n\n"
+            "```sql\n# not a heading\nSELECT * FROM t;\n```\n\n"
+            "---\n\n"
+            "## 为什么不用红黑树\n\n"
+            "红黑树是二叉树，数据量大会导致树高过高、磁盘随机 IO 次数增多，不利于磁盘预读。"
+        )
+        chunks = similar.split_back_chunks("MySQL 为什么用 B+ 树？", back)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertEqual(chunks[0]["heading"], "典型回答")
+        self.assertNotIn("<font", chunks[0]["text"])
+        self.assertNotIn("abc.png", chunks[0]["text"])
+        self.assertIn("# not a heading", chunks[0]["text"])
+        self.assertEqual(chunks[-1]["heading"], "为什么不用红黑树")
+        self.assertEqual(similar.split_back_chunks("空题", "   \n  "), [])
+
+    def test_sync_back_index_incremental_and_cleanup(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            kp1 = self._insert_card(
+                conn, "Q1", "# 原理\n\nB+ 树叶子节点通过双向链表相连，范围查询无需回溯。", g1
+            )
+            kp2 = self._insert_card(
+                conn, "Q2", "已归档卡的内容，不应该进入索引。", g1, status="archived"
+            )
+            self._insert_card(conn, "Q3", "", g1, status="draft")
+
+        calls = []
+
+        def fake_embed(texts):
+            calls.append(list(texts))
+            return [[1.0, 0.0, 0.0, 0.0] for _ in texts]
+
+        fake_client = mock.Mock(embeddings_configured=True)
+        fake_client.embed.side_effect = fake_embed
+
+        settings = _fake_settings(dim=4)
+        with mock.patch.object(similar, "_build_client", return_value=fake_client):
+            res1 = similar.sync_back_index(settings)
+            self.assertEqual(res1["answered_cards"], 1)
+            self.assertEqual(res1["indexed_cards"], 1)
+            self.assertEqual(res1["stale_cards"], 0)
+            self.assertEqual(res1["chunked_cards"], 1)
+            self.assertEqual(res1["embedded_chunks"], 1)
+            self.assertEqual(len(calls), 1)
+
+            # 无变更再次刷新不应重算 embedding
+            res2 = similar.sync_back_index(settings)
+            self.assertEqual(res2["chunked_cards"], 0)
+            self.assertEqual(res2["embedded_chunks"], 0)
+            self.assertEqual(len(calls), 1)
+
+            # 修改 Q1 背面后应被标记待更新并只重算 Q1
+            with closing(db.connect()) as conn, conn:
+                conn.execute(
+                    "UPDATE knowledge_point SET back_md = ? WHERE id = ?",
+                    ("# 新原理\n\n改写后的完整答案内容，长度超过二十个字符。", kp1),
+                )
+                status = similar.back_index_status(conn, 4)
+            self.assertEqual(status["stale_cards"], 1)
+            res3 = similar.sync_back_index(settings)
+            self.assertEqual(res3["chunked_cards"], 1)
+            self.assertEqual(res3["stale_cards"], 0)
+            self.assertEqual(len(calls), 2)
+
+            # 清空 Q1 背面后索引应自动清除
+            with closing(db.connect()) as conn, conn:
+                conn.execute("UPDATE knowledge_point SET back_md = '' WHERE id = ?", (kp1,))
+                # 同时验证归档卡 kp2 从未入索引
+                kp2_chunks = conn.execute(
+                    "SELECT COUNT(*) FROM kp_back_chunk WHERE kp_id = ?", (kp2,)
+                ).fetchone()[0]
+            self.assertEqual(kp2_chunks, 0)
+            res4 = similar.sync_back_index(settings)
+            self.assertEqual(res4["answered_cards"], 0)
+            self.assertEqual(res4["chunks"], 0)
+
+    def test_sync_back_index_requires_embedding_config(self):
+        with self.assertRaises(similar.SimilarError) as ctx:
+            similar.sync_back_index(_fake_settings(embedding_configured=False))
+        self.assertIn("未配置 Embedding", str(ctx.exception))
+
+    def test_find_similar_merges_front_and_back_respects_group_and_archive(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            g2 = self._insert_group(conn, "前端", "前端")
+            # 当前查询卡（向量沿 x 轴）
+            query_id = self._insert_card(
+                conn,
+                "B+ 树索引为什么适合范围查询？",
+                "",
+                g1,
+                status="draft",
+                front_vec=[1.0, 0.0, 0.0, 0.0],
+            )
+            # 正面不相似（y 轴），但背面分块高度相似（x 轴）
+            back_only_id = self._insert_card(
+                conn,
+                "MySQL 索引为什么不用红黑树？",
+                "# 范围查询\n\nB+ 树叶子节点通过双向链表连接，范围查询无需回溯非叶子节点。",
+                g1,
+                front_vec=[0.0, 1.0, 0.0, 0.0],
+            )
+            # 正面相似且背面也相似（双命中）
+            both_id = self._insert_card(
+                conn,
+                "B+ 树为什么支持范围查找？",
+                "# 结论\n\n所有关键字按序存储在叶子节点且双向链表相连。",
+                g1,
+                front_vec=[0.8, 0.6, 0.0, 0.0],
+            )
+            # 另一组高相似卡（必须被组隔离排除）
+            cross_group_id = self._insert_card(
+                conn,
+                "跨组 B+ 树范围查询",
+                "# 结论\n\n跨组卡片不应出现。",
+                g2,
+                front_vec=[1.0, 0.0, 0.0, 0.0],
+            )
+            # 同组已归档卡（必须被排除）
+            archived_id = self._insert_card(
+                conn,
+                "已归档 B+ 树范围查询",
+                "# 结论\n\n归档卡片不应出现。",
+                g1,
+                status="archived",
+                front_vec=[1.0, 0.0, 0.0, 0.0],
+            )
+            # 不相关卡（低于阈值）
+            low_id = self._insert_card(
+                conn,
+                "什么是线程池？",
+                "# 概念\n\n线程复用池化技术，避免频繁创建销毁线程。",
+                g1,
+                front_vec=[0.0, 0.0, 1.0, 0.0],
+            )
+
+            # 手动插入背面分块与向量
+            def add_chunk(kp_id: int, heading: str, text: str, vec: list[float]):
+                cid = int(
+                    conn.execute(
+                        "INSERT INTO kp_back_chunk(kp_id, chunk_index, heading, text, back_hash) "
+                        "VALUES(?, 0, ?, ?, 'h')",
+                        (kp_id, heading, text),
+                    ).lastrowid
+                )
+                conn.execute(
+                    "INSERT INTO kp_back_embedding(chunk_id, dim, vector) VALUES(?, ?, ?)",
+                    (cid, len(vec), _vec(vec)),
+                )
+
+            add_chunk(back_only_id, "范围查询", "B+ 树叶子节点双向链表", [0.95, 0.31, 0.0, 0.0])
+            add_chunk(both_id, "结论", "按键有序存放", [0.7, 0.7, 0.0, 0.0])
+            add_chunk(cross_group_id, "结论", "跨组", [1.0, 0.0, 0.0, 0.0])
+            add_chunk(archived_id, "结论", "归档", [1.0, 0.0, 0.0, 0.0])
+            add_chunk(low_id, "概念", "线程池", [0.0, 0.0, 1.0, 0.0])
+
+        result = similar.find_similar_cards(
+            query_id, _fake_settings(embedding_configured=False, dim=4), threshold=0.65
+        )
+        ids = [item["id"] for item in result["items"]]
+        self.assertEqual(ids, [back_only_id, both_id])
+
+        first = result["items"][0]
+        self.assertIsNone(first["front_score"])
+        self.assertAlmostEqual(first["back_score"], 0.9506, places=2)
+        self.assertEqual(first["matched_heading"], "范围查询")
+        self.assertIn("双向链表", first["matched_text"])
+
+        second = result["items"][1]
+        self.assertAlmostEqual(second["front_score"], 0.8, places=2)
+        self.assertAlmostEqual(second["back_score"], 0.7071, places=2)
+
+    def test_find_similar_embeds_missing_query_front_and_api_contract(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            q_id = self._insert_card(conn, "新问题", "", g1, status="draft", front_vec=None)
+            t_id = self._insert_card(
+                conn,
+                "老问题",
+                "# 答\n\n老问题答案内容足够长，用来验证分块向量索引可以正常建出至少一个分块。",
+                g1,
+                front_vec=[1.0, 0.0, 0.0, 0.0],
+            )
+
+        fake_client = mock.Mock(embeddings_configured=True)
+        fake_client.embed.return_value = [[1.0, 0.0, 0.0, 0.0]]
+
+        with (
+            mock.patch("cardmine.api.card_similar.load_settings", return_value=_fake_settings(dim=4)),
+            mock.patch.object(similar, "_build_client", return_value=fake_client),
+        ):
+            client = TestClient(app)
+            resp = client.get(f"/api/cards/{q_id}/similar")
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.json()
+            self.assertEqual([item["id"] for item in payload["items"]], [t_id])
+            self.assertEqual(payload["index"]["answered_cards"], 1)
+            fake_client.embed.assert_called_once()
+
+            status_resp = client.get("/api/similar/index-status")
+            self.assertEqual(status_resp.status_code, 200)
+            self.assertEqual(status_resp.json()["answered_cards"], 1)
+            self.assertFalse(status_resp.json()["indexing"])
+
+            refresh_resp = client.post("/api/similar/index-refresh")
+            self.assertEqual(refresh_resp.status_code, 200)
+            self.assertEqual(refresh_resp.json()["indexed_cards"], 1)
+
+            missing_resp = client.get("/api/cards/999999/similar")
+            self.assertEqual(missing_resp.status_code, 404)
+            self.assertIn("卡片不存在", missing_resp.json()["detail"])
+
+
+if __name__ == "__main__":
+    unittest.main()

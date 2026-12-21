@@ -13,6 +13,7 @@ import {
   renderPreview,
   save,
   setBack,
+  updateDirty,
 } from "./card/editor.js";
 import {
   initInfoFoldState,
@@ -24,6 +25,7 @@ import {
   renderVariants,
 } from "./card/info.js";
 import { renderCardQueueNav } from "./card/queue.js";
+import { initSimilarPanel } from "./card/similar.js";
 import { initSplitModal } from "./card/split.js";
 import { cardId, showToast, state } from "./card/state.js";
 
@@ -47,6 +49,7 @@ async function init() {
 
     initEditor({ onSaved: renderCardSections });
     initSplitModal({ getBack, markClean });
+    initSimilarPanel({ getBack, setBack, updateDirty });
     initAIChat({ getBack, setBack });
 
     renderCardSections();

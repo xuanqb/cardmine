@@ -1,0 +1,44 @@
+"""卡片详情页相似卡检索与背面分块向量索引接口。"""
+
+from contextlib import closing
+
+from fastapi import APIRouter, HTTPException, Query
+
+from .. import similar
+from ..db import connect
+from .settings import load_settings
+
+router = APIRouter(prefix="/api", tags=["cards"])
+
+
+@router.get("/cards/{card_id}/similar")
+def get_similar_cards(
+    card_id: int,
+    threshold: float = Query(similar.DEFAULT_THRESHOLD, ge=0.0, le=1.0),
+    limit: int = Query(similar.DEFAULT_LIMIT, ge=1, le=30),
+) -> dict:
+    settings = load_settings()
+    try:
+        return similar.find_similar_cards(
+            card_id, settings, threshold=threshold, limit=limit
+        )
+    except similar.SimilarError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@router.get("/similar/index-status")
+def get_back_index_status() -> dict:
+    settings = load_settings()
+    dim = int(settings.get("ai_embedding_dim") or 1024)
+    with closing(connect()) as conn:
+        status = similar.back_index_status(conn, dim)
+    return {**status, "indexing": similar.is_indexing()}
+
+
+@router.post("/similar/index-refresh")
+def refresh_back_index() -> dict:
+    settings = load_settings()
+    try:
+        return similar.sync_back_index(settings)
+    except similar.SimilarError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc

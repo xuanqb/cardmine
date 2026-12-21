@@ -1,5 +1,6 @@
 from .ai_chat import router as ai_chat_router
 from .anki import router as anki_router
+from .card_similar import router as card_similar_router
 from .card_split import router as card_split_router
 from .cards import router as cards_router
 from .collect import router as collect_router
@@ -15,6 +16,7 @@ from .stats import router as stats_router
 __all__ = [
     "ai_chat_router",
     "anki_router",
+    "card_similar_router",
     "card_split_router",
     "cards_router",
     "collect_router",
