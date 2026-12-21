@@ -2,17 +2,14 @@ import { cardId, showToast } from "./state.js";
 
 const detailsEl = document.getElementById("similar-details");
 const countEl = document.getElementById("similar-count");
-const statusDotEl = document.getElementById("similar-status-dot");
-const statusEl = document.getElementById("similar-status");
-const refreshBtn = document.getElementById("similar-refresh");
-const refreshLabelEl = document.getElementById("similar-refresh-label");
+const noticeEl = document.getElementById("similar-notice");
+const noticeTextEl = document.getElementById("similar-notice-text");
 const listEl = document.getElementById("similar-list");
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 let loaded = false;
 let loading = false;
-let refreshing = false;
 let lastIndex = null;
 let lastThreshold = 0.65;
 let editorHandlers = null;
@@ -48,32 +45,21 @@ function formatSnippetPreview(text) {
     .trim();
 }
 
-function setStatusState(state, text, staleCount = 0) {
-  if (statusDotEl) {
-    statusDotEl.className = `similar-status-dot is-${state}`;
+function renderNotice(index, missingFront = false) {
+  if (!noticeEl || !noticeTextEl) return;
+  lastIndex = index || null;
+  const stale = Number(index?.stale_cards || 0);
+  if (missingFront) {
+    noticeTextEl.textContent = "暂无正面向量";
+    noticeEl.hidden = false;
+    return;
   }
-  if (!statusEl) return;
-  statusEl.replaceChildren();
-  statusEl.append(text);
-  if (staleCount > 0) {
-    const pill = document.createElement("span");
-    pill.className = "similar-stale-pill";
-    pill.textContent = `${staleCount} 待更新`;
-    statusEl.append(" ", pill);
+  if (stale > 0) {
+    noticeTextEl.textContent = `${stale} 张背面索引待更新`;
+    noticeEl.hidden = false;
+    return;
   }
-}
-
-function renderStatus(index) {
-  if (!index) return;
-  lastIndex = index;
-  const answered = Number(index.answered_cards || 0);
-  const indexed = Number(index.indexed_cards || 0);
-  const stale = Number(index.stale_cards || 0);
-  setStatusState(
-    stale > 0 ? "stale" : "ready",
-    `索引 ${indexed}/${answered}`,
-    stale,
-  );
+  noticeEl.hidden = true;
 }
 
 function hasBackContent() {
@@ -128,16 +114,12 @@ function renderEmpty() {
   title.textContent = `未找到相似度 ≥ ${formatPercent(lastThreshold)} 的同组卡片`;
   li.append(icon, title);
 
-  const stale = Number(lastIndex?.stale_cards || 0);
   const indexed = Number(lastIndex?.indexed_cards || 0);
   const answered = Number(lastIndex?.answered_cards || 0);
-  if (stale > 0 || (answered > 0 && indexed === 0)) {
+  if (answered > 0 && indexed === 0) {
     const hint = document.createElement("p");
     hint.className = "similar-empty-hint";
-    hint.textContent =
-      stale > 0
-        ? `当前有 ${stale} 张背面待更新，点上方「刷新」可扩大命中范围`
-        : "尚未建立背面索引，点上方「刷新」即可开始检索背面覆盖";
+    hint.textContent = "尚未建立背面索引，可前往维护页刷新";
     li.append(hint);
   }
   listEl.append(li);
@@ -327,7 +309,7 @@ function renderMissingVector() {
   title.textContent = "当前卡片暂无正面向量";
   const hint = document.createElement("p");
   hint.className = "similar-empty-hint";
-  hint.textContent = "不自动补算向量；生成向量后可检索同组相似卡";
+  hint.textContent = "不自动补算向量；保存正面或前往维护页补齐后可检索";
   li.append(icon, title, hint);
   listEl.append(li);
 }
@@ -335,55 +317,22 @@ function renderMissingVector() {
 async function loadSimilar(force = false) {
   if (loading || (loaded && !force)) return;
   loading = true;
-  setStatusState("loading", "查找中…");
+  if (noticeEl) noticeEl.hidden = true;
   renderLoading();
   try {
     const data = await window.cm.fetchJSON(`/api/cards/${cardId}/similar`);
     loaded = true;
     if (typeof data.threshold === "number") lastThreshold = data.threshold;
+    renderNotice(data.index, Boolean(data.missing_front_vector));
     if (data.missing_front_vector) {
-      renderStatus(data.index);
       renderMissingVector();
       return;
     }
-    renderStatus(data.index);
     renderItems(data.items || []);
   } catch (error) {
-    setStatusState("error", "加载失败");
     renderError(error.message);
   } finally {
     loading = false;
-  }
-}
-
-async function refreshIndex() {
-  if (refreshing) return;
-  refreshing = true;
-  if (refreshBtn) {
-    refreshBtn.disabled = true;
-    refreshBtn.setAttribute("aria-busy", "true");
-    refreshBtn.classList.add("is-loading");
-  }
-  if (refreshLabelEl) refreshLabelEl.textContent = "刷新中";
-  try {
-    const res = await window.cm.fetchJSON("/api/similar/index-refresh", {
-      method: "POST",
-    });
-    renderStatus(res);
-    showToast(
-      `索引已更新（处理 ${res.chunked_cards || 0} 张，新增 ${res.embedded_chunks || 0} 块）`,
-    );
-    await loadSimilar(true);
-  } catch (error) {
-    showToast(error.message || "刷新背面索引失败", true);
-  } finally {
-    refreshing = false;
-    if (refreshBtn) {
-      refreshBtn.disabled = false;
-      refreshBtn.removeAttribute("aria-busy");
-      refreshBtn.classList.remove("is-loading");
-    }
-    if (refreshLabelEl) refreshLabelEl.textContent = "刷新";
   }
 }
 
@@ -393,11 +342,5 @@ export function initSimilarPanel(handlers) {
   detailsEl.addEventListener("toggle", () => {
     if (detailsEl.open) loadSimilar(false);
   });
-  if (refreshBtn) {
-    refreshBtn.addEventListener("click", (event) => {
-      event.preventDefault();
-      refreshIndex();
-    });
-  }
   if (detailsEl.open) loadSimilar(false);
 }

@@ -324,45 +324,18 @@
                   <span>相似卡</span>
                   <span class="tree-count" id="similar-count" hidden>0</span>
                 </summary>
-                <div class="similar-toolbar">
-                  <div class="similar-status-group">
-                    <span
-                      class="similar-status-dot is-idle"
-                      id="similar-status-dot"
-                      aria-hidden="true"
-                    ></span>
-                    <span class="similar-status-text" id="similar-status"
-                      >展开后查找同组相似卡</span
-                    >
-                  </div>
-                  <button
-                    type="button"
-                    class="ghost similar-refresh"
-                    id="similar-refresh"
-                    title="增量刷新背面分块向量索引"
+                <div class="similar-notice" id="similar-notice" hidden>
+                  <span
+                    class="similar-notice-text"
+                    id="similar-notice-text"
+                  ></span>
+                  <a
+                    class="similar-notice-link"
+                    href="/settings#maintenance"
+                    target="_blank"
+                    rel="noopener"
+                    >去维护页</a
                   >
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"
-                      />
-                      <path d="M3 3v5h5" />
-                      <path
-                        d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"
-                      />
-                      <path d="M16 16h5v5" />
-                    </svg>
-                    <span id="similar-refresh-label">刷新</span>
-                  </button>
                 </div>
                 <ul class="similar-list" id="similar-list"></ul>
               </details>

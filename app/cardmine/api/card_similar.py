@@ -1,4 +1,4 @@
-"""卡片详情页相似卡检索与背面分块向量索引接口。"""
+"""卡片详情页相似卡检索与向量索引维护接口。"""
 
 from contextlib import closing
 
@@ -32,7 +32,8 @@ def get_back_index_status() -> dict:
     dim = int(settings.get("ai_embedding_dim") or 1024)
     with closing(connect()) as conn:
         status = similar.back_index_status(conn, dim)
-    return {**status, "indexing": similar.is_indexing()}
+        front = similar.front_index_status(conn, dim)
+    return {**status, "front": front, "indexing": similar.is_indexing()}
 
 
 @router.post("/similar/index-refresh")
@@ -40,5 +41,14 @@ def refresh_back_index() -> dict:
     settings = load_settings()
     try:
         return similar.sync_back_index(settings)
+    except similar.SimilarError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@router.post("/similar/front-index-refresh")
+def refresh_front_index() -> dict:
+    settings = load_settings()
+    try:
+        return similar.sync_front_index(settings)
     except similar.SimilarError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc

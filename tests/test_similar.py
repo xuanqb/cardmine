@@ -287,8 +287,18 @@ class SimilarCardTest(unittest.TestCase):
 
             status_resp = client.get("/api/similar/index-status")
             self.assertEqual(status_resp.status_code, 200)
-            self.assertEqual(status_resp.json()["answered_cards"], 1)
-            self.assertFalse(status_resp.json()["indexing"])
+            status_body = status_resp.json()
+            self.assertEqual(status_body["answered_cards"], 1)
+            self.assertFalse(status_body["indexing"])
+            self.assertEqual(status_body["front"]["total_cards"], 2)
+            self.assertEqual(status_body["front"]["indexed_cards"], 1)
+            self.assertEqual(status_body["front"]["missing_cards"], 1)
+
+            front_refresh = client.post("/api/similar/front-index-refresh")
+            self.assertEqual(front_refresh.status_code, 200)
+            self.assertEqual(front_refresh.json()["embedded_cards"], 1)
+            self.assertEqual(front_refresh.json()["missing_cards"], 0)
+            fake_client.embed.assert_called_once()
 
             refresh_resp = client.post("/api/similar/index-refresh")
             self.assertEqual(refresh_resp.status_code, 200)
@@ -337,6 +347,74 @@ class SimilarCardTest(unittest.TestCase):
         self.assertAlmostEqual(res["items"][0]["front_score"], 0.7, places=2)
         self.assertAlmostEqual(res["items"][0]["back_score"], 0.99, places=2)
         self.assertEqual(res["items"][0]["matched_heading"], "详情")
+
+    def test_patch_card_refreshes_vectors_best_effort(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            card_id = self._insert_card(
+                conn,
+                "旧问题",
+                "# 答案\n\n初始回答内容足够长，确保能够切分出一个完整的分块。",
+                g1,
+                front_vec=[1.0, 0.0, 0.0, 0.0],
+            )
+
+        calls = []
+
+        def fake_embed(texts):
+            calls.append(list(texts))
+            return [[0.0, 1.0, 0.0, 0.0] for _ in texts]
+
+        fake_client = mock.Mock(embeddings_configured=True)
+        fake_client.embed.side_effect = fake_embed
+
+        with (
+            mock.patch("cardmine.api.cards.load_settings", return_value=_fake_settings(dim=4)),
+            mock.patch.object(similar, "_build_client", return_value=fake_client),
+        ):
+            client = TestClient(app)
+            # 1) 仅修改背面 -> 后台刷新背面分块
+            resp = client.patch(
+                f"/api/cards/{card_id}",
+                json={"back_md": "# 新答案\n\n更新后的完整答案内容，长度超过二十个字符。"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(len(calls), 1)
+            with closing(db.connect()) as conn:
+                back_status = similar.back_index_status(conn, 4)
+            self.assertEqual(back_status["indexed_cards"], 1)
+            self.assertEqual(back_status["stale_cards"], 0)
+
+            # 2) 修改正面 -> 同时重算正面向量与背面分块（哈希含正面）
+            resp = client.patch(f"/api/cards/{card_id}", json={"front_md": "新问题"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(len(calls), 3)
+            with closing(db.connect()) as conn:
+                self.assertEqual(similar.front_index_status(conn, 4)["missing_cards"], 0)
+                self.assertEqual(similar.back_index_status(conn, 4)["stale_cards"], 0)
+
+            # 3) 清空背面 -> 同步删除背面分块且不调 Embedding API
+            resp = client.patch(f"/api/cards/{card_id}", json={"back_md": ""})
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(len(calls), 3)
+            with closing(db.connect()) as conn:
+                chunks = conn.execute(
+                    "SELECT COUNT(*) FROM kp_back_chunk WHERE kp_id = ?", (card_id,)
+                ).fetchone()[0]
+            self.assertEqual(chunks, 0)
+
+            # 4) Embedding 抛出异常 -> 保存仍应返回 200（best-effort）
+            fake_client.embed.side_effect = similar.AIError("boom")
+            resp = client.patch(
+                f"/api/cards/{card_id}",
+                json={"back_md": "# 故障测试\n\n即使向量化失败，保存本身也必须成功。"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            with closing(db.connect()) as conn:
+                saved = conn.execute(
+                    "SELECT back_md FROM knowledge_point WHERE id = ?", (card_id,)
+                ).fetchone()["back_md"]
+                self.assertIn("故障测试", saved)
 
 
 if __name__ == "__main__":

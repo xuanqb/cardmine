@@ -5453,60 +5453,35 @@ button.mention-locate {
 }
 
 /* 卡片详情左栏：相似卡只读检索 */
-.similar-toolbar {
+.similar-notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--surface-muted);
-}
-
-.similar-status-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.similar-status-dot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--text-muted);
-}
-
-.similar-status-dot.is-ready {
-  background: var(--brand);
-}
-
-.similar-status-dot.is-stale {
-  background: var(--warning);
-}
-
-.similar-status-dot.is-error {
-  background: var(--danger);
-}
-
-.similar-status-dot.is-loading {
-  background: var(--info);
-  animation: similar-pulse 1.1s ease-in-out infinite;
-}
-
-.similar-status-text {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  color: var(--text-secondary);
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border: 1px solid rgba(217, 119, 6, 0.25);
+  border-radius: 7px;
+  background: var(--warning-soft);
   font-size: 11px;
   line-height: 1.35;
-  font-variant-numeric: tabular-nums;
+}
+
+.similar-notice-text {
+  color: var(--warning);
+  font-weight: 500;
+}
+
+.similar-notice-link {
+  flex: none;
+  color: var(--brand-strong);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.similar-notice-link:hover {
+  text-decoration: underline;
 }
 
 .similar-stale-pill {
@@ -5522,18 +5497,54 @@ button.mention-locate {
   white-space: nowrap;
 }
 
-button.ghost.similar-refresh {
-  flex: none;
-  gap: 4px;
-  padding: 3px 7px;
-  border-radius: 6px;
-  font-size: 11px;
-  line-height: 1.35;
-  box-shadow: none;
+/* 设置 → 维护：向量索引卡片 */
+.vector-index-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
 }
 
-button.ghost.similar-refresh.is-loading svg {
-  animation: similar-spin 0.85s linear infinite;
+.vector-index-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.vector-index-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vector-index-name {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.vector-index-stat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vector-index-result {
+  margin: 10px 0 0;
+}
+
+.vector-index-result.is-error {
+  color: var(--danger-strong);
 }
 
 .similar-list {
@@ -5882,22 +5893,6 @@ button.similar-apply-btn:hover:not(:disabled) {
   font-size: 11.5px;
   line-height: 1.4;
   overflow-wrap: anywhere;
-}
-
-@keyframes similar-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes similar-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
 }
 
 @keyframes similar-shimmer {

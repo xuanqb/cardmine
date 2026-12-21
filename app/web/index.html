@@ -775,6 +775,47 @@
                 </div>
                 <div class="audit-result" id="media-result" hidden></div>
               </section>
+
+              <section class="panel vector-index-panel">
+                <h2>向量索引</h2>
+                <p class="hint">
+                  单卡保存会在后台自动更新向量。此处用于兜底补齐 Anki
+                  回写、导入、合并/拆卡或临时失败留下的缺口。
+                </p>
+                <div class="vector-index-list">
+                  <div class="vector-index-row">
+                    <div class="vector-index-meta">
+                      <span class="vector-index-name">正面向量</span>
+                      <span class="vector-index-stat" id="index-front-stat"
+                        >加载中…</span
+                      >
+                    </div>
+                    <button
+                      type="button"
+                      class="ghost"
+                      id="index-front-refresh"
+                    >
+                      补齐正面向量
+                    </button>
+                  </div>
+                  <div class="vector-index-row">
+                    <div class="vector-index-meta">
+                      <span class="vector-index-name">背面分块索引</span>
+                      <span class="vector-index-stat" id="index-back-stat"
+                        >加载中…</span
+                      >
+                    </div>
+                    <button type="button" class="ghost" id="index-back-refresh">
+                      刷新背面索引
+                    </button>
+                  </div>
+                </div>
+                <p
+                  class="hint vector-index-result"
+                  id="index-result"
+                  hidden
+                ></p>
+              </section>
             </div>
           </section>
         </main>
@@ -785,5 +826,6 @@
 
     <script src="/static/common.js"></script>
     <script src="/static/app.js"></script>
+    <script src="/static/settings_index.js"></script>
   </body>
 </html>

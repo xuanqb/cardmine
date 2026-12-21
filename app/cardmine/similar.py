@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import re
 import sqlite3
@@ -12,8 +13,10 @@ import time
 from contextlib import closing
 
 from .ai import AIClient, AIError
-from .collect.merge import VectorStore
+from .collect.merge import VectorStore, backfill_embeddings
 from .db import connect
+
+logger = logging.getLogger(__name__)
 
 try:
     import numpy as np
@@ -193,6 +196,172 @@ def _format_emb_text(front_md: str, heading: str, text: str) -> str:
     if heading:
         prefix += f"小节：{heading}\n"
     return (prefix + emb_body)[:MAX_BACK_EMBED_CHARS]
+
+
+def delete_back_chunks(conn: sqlite3.Connection, kp_id: int) -> None:
+    """删除单张卡片的背面分块索引（不触碰正面向量）。"""
+    conn.execute("DELETE FROM kp_back_chunk WHERE kp_id = ?", (kp_id,))
+
+
+def front_index_status(conn: sqlite3.Connection, dim: int) -> dict[str, int]:
+    """统计正面向量（vec_kp / kp_embedding）覆盖情况，口径与 backfill_embeddings 一致。"""
+    total = int(conn.execute("SELECT COUNT(*) FROM knowledge_point").fetchone()[0])
+    try:
+        store = VectorStore(conn, dim)
+    except sqlite3.Error:
+        return {"total_cards": total, "indexed_cards": 0, "missing_cards": total}
+    if store.kind == "vec":
+        missing = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM knowledge_point kp "
+                "LEFT JOIN vec_kp v ON v.kp_id = kp.id "
+                "LEFT JOIN kp_embedding_meta m ON m.kp_id = kp.id "
+                "WHERE v.kp_id IS NULL OR m.front_norm IS NULL "
+                "OR m.front_norm != kp.front_norm"
+            ).fetchone()[0]
+        )
+    else:
+        missing = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM knowledge_point kp "
+                "LEFT JOIN kp_embedding e ON e.kp_id = kp.id AND e.dim = ? "
+                "LEFT JOIN kp_embedding_meta m ON m.kp_id = kp.id "
+                "WHERE e.kp_id IS NULL OR m.front_norm IS NULL "
+                "OR m.front_norm != kp.front_norm",
+                (dim,),
+            ).fetchone()[0]
+        )
+    return {
+        "total_cards": total,
+        "indexed_cards": max(0, total - missing),
+        "missing_cards": missing,
+    }
+
+
+def sync_front_index(settings: dict) -> dict:
+    """手动补齐所有缺失或过期（front_norm 不匹配）的正面向量。"""
+    client = _build_client(settings)
+    if not client.embeddings_configured:
+        raise SimilarError("未配置 Embedding 模型，无法补齐正面向量")
+    if not _index_lock.acquire(blocking=False):
+        raise SimilarError("向量索引正在刷新，请稍候", 409)
+
+    started = time.time()
+    dim = int(settings.get("ai_embedding_dim") or 1024)
+    try:
+        with closing(connect()) as conn:
+            try:
+                store = VectorStore(conn, dim)
+            except sqlite3.Error as exc:
+                raise SimilarError(f"正面向量索引不可用: {exc}", 500) from exc
+            try:
+                embedded = backfill_embeddings(conn, client, store)
+            except AIError as exc:
+                raise SimilarError(f"正面向量补齐失败: {exc}", 502) from exc
+            status = front_index_status(conn, dim)
+            return {
+                **status,
+                "embedded_cards": embedded,
+                "elapsed_ms": int((time.time() - started) * 1000),
+            }
+    finally:
+        _index_lock.release()
+
+
+def refresh_card_vectors(
+    card_id: int,
+    settings: dict,
+    *,
+    refresh_front: bool = False,
+    refresh_back: bool = False,
+) -> None:
+    """单卡保存后的 best-effort 后台向量更新：失败仅记日志，不影响保存结果。"""
+    if not refresh_front and not refresh_back:
+        return
+    client = _build_client(settings)
+    if not client.embeddings_configured:
+        return
+    if not _index_lock.acquire(blocking=False):
+        logger.info("跳过单卡 %s 向量刷新：全量索引刷新进行中", card_id)
+        return
+
+    dim = int(settings.get("ai_embedding_dim") or 1024)
+    try:
+        with closing(connect()) as conn:
+            row = conn.execute(
+                "SELECT id, front_md, back_md, front_norm, status "
+                "FROM knowledge_point WHERE id = ?",
+                (card_id,),
+            ).fetchone()
+            if row is None:
+                return
+            front_md = row["front_md"] or ""
+            back_md = row["back_md"] or ""
+            front_norm = row["front_norm"] or ""
+            status = row["status"] or ""
+
+            if status == "archived":
+                delete_back_chunks(conn, card_id)
+                conn.commit()
+                return
+
+            if refresh_front and front_md.strip():
+                vector = client.embed([front_md[:2000]])[0]
+                latest = conn.execute(
+                    "SELECT front_norm FROM knowledge_point WHERE id = ?", (card_id,)
+                ).fetchone()
+                if latest is not None and (latest["front_norm"] or "") == front_norm:
+                    store = VectorStore(conn, dim)
+                    store.store(card_id, vector, front_norm)
+                    conn.commit()
+
+            if refresh_back:
+                if not back_md.strip():
+                    delete_back_chunks(conn, card_id)
+                    conn.commit()
+                    return
+                cur_hash = _back_hash(front_md, back_md)
+                existing = conn.execute(
+                    "SELECT DISTINCT back_hash FROM kp_back_chunk WHERE kp_id = ?",
+                    (card_id,),
+                ).fetchone()
+                if existing is not None and existing["back_hash"] == cur_hash:
+                    return
+                chunks = split_back_chunks(front_md, back_md)
+                texts = [
+                    _format_emb_text(front_md, ch["heading"], ch["text"])
+                    for ch in chunks
+                ]
+                vectors = client.embed(texts) if texts else []
+                latest = conn.execute(
+                    "SELECT front_md, back_md, status FROM knowledge_point WHERE id = ?",
+                    (card_id,),
+                ).fetchone()
+                if (
+                    latest is None
+                    or (latest["status"] or "") == "archived"
+                    or _back_hash(latest["front_md"] or "", latest["back_md"] or "")
+                    != cur_hash
+                ):
+                    return
+                delete_back_chunks(conn, card_id)
+                for ch, vec in zip(chunks, vectors):
+                    chunk_id = int(
+                        conn.execute(
+                            "INSERT INTO kp_back_chunk(kp_id, chunk_index, heading, text, back_hash) "
+                            "VALUES(?, ?, ?, ?, ?)",
+                            (card_id, ch["chunk_index"], ch["heading"], ch["text"], cur_hash),
+                        ).lastrowid
+                    )
+                    conn.execute(
+                        "INSERT INTO kp_back_embedding(chunk_id, dim, vector) VALUES(?, ?, ?)",
+                        (chunk_id, dim, _blob(vec)),
+                    )
+                conn.commit()
+    except Exception:  # noqa: BLE001 - best-effort 后台任务不可影响保存
+        logger.warning("单卡 %s 后台向量更新失败", card_id, exc_info=True)
+    finally:
+        _index_lock.release()
 
 
 def back_index_status(conn: sqlite3.Connection, dim: int) -> dict[str, int]:

@@ -1,19 +1,26 @@
-import base64
-import json
 import sqlite3
 from contextlib import closing
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from .. import aliases, groups, review
+from .. import aliases, groups, review, similar
 from ..ai import split as ai_split
 from ..anki.service import delete_target_notes
 from ..collect.merge import drop_vectors
 from ..db import connect, utc_now
 from ..importer.textfmt import normalize_front
 from ..search import like_escape, split_terms, term_filter
+from .card_cursor import (
+    cursor_condition as _cursor_condition,
+)
+from .card_cursor import (
+    decode_cursor as _decode_cursor,
+)
+from .card_cursor import (
+    encode_cursor as _encode_cursor,
+)
 from .settings import load_settings
 
 router = APIRouter(prefix="/api", tags=["cards"])
@@ -32,73 +39,6 @@ BASE_REVERSE_SORTS = {
     "recent_desc": "(last_mention_at IS NOT NULL), last_mention_at ASC, updated_at ASC, id ASC",
 }
 STATUSES = {"draft", "ready", "archived"}
-
-
-def _encode_cursor(sort: str, row: sqlite3.Row | dict) -> str:
-    payload: dict = {
-        "s": sort,
-        "id": int(row["id"]),
-        "u": row["updated_at"],
-    }
-    if sort == "mentions_desc":
-        payload["mc"] = int(row["mention_count"] or 0)
-    elif sort == "recent_desc":
-        payload["lm"] = row["last_mention_at"]
-    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-def _decode_cursor(token: str, expected_sort: str) -> dict:
-    try:
-        padded = token + "=" * (-len(token) % 4)
-        data = json.loads(
-            base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-        )
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="无效的分页游标") from exc
-    if not isinstance(data, dict) or data.get("s") != expected_sort:
-        raise HTTPException(status_code=400, detail="游标与排序方式不匹配")
-    if not isinstance(data.get("id"), int) or not isinstance(data.get("u"), str):
-        raise HTTPException(status_code=400, detail="无效的分页游标")
-    if expected_sort == "mentions_desc" and not isinstance(data.get("mc"), int):
-        raise HTTPException(status_code=400, detail="无效的分页游标")
-    if expected_sort == "recent_desc" and "lm" not in data:
-        raise HTTPException(status_code=400, detail="无效的分页游标")
-    return data
-
-
-def _cursor_condition(
-    sort: str, direction: str, cursor: dict, prefix: str = ""
-) -> tuple[str, list]:
-    op = "<" if direction == "after" else ">"
-    u_col = f"{prefix}updated_at"
-    id_col = f"{prefix}id"
-    u_cond = f"({u_col} {op} ? OR ({u_col} = ? AND {id_col} {op} ?))"
-    u_params = [cursor["u"], cursor["u"], cursor["id"]]
-    if sort == "updated_desc":
-        return u_cond, u_params
-    if sort == "mentions_desc":
-        mc = cursor["mc"]
-        return (
-            f"(mention_count {op} ? OR (mention_count = ? AND {u_cond}))",
-            [mc, mc, *u_params],
-        )
-    lm = cursor["lm"]
-    if direction == "after":
-        if lm is not None:
-            return (
-                f"(last_mention_at IS NULL OR last_mention_at < ? "
-                f"OR (last_mention_at = ? AND {u_cond}))",
-                [lm, lm, *u_params],
-            )
-        return f"(last_mention_at IS NULL AND {u_cond})", u_params
-    if lm is not None:
-        return (
-            f"(last_mention_at IS NOT NULL AND (last_mention_at > ? "
-            f"OR (last_mention_at = ? AND {u_cond})))",
-            [lm, lm, *u_params],
-        )
-    return f"(last_mention_at IS NOT NULL OR {u_cond})", u_params
 
 
 def _module_ids(conn, module_id: int) -> list[int]:
@@ -696,8 +636,16 @@ class CardUpdate(BaseModel):
 
 
 @router.patch("/cards/{card_id}")
-def update_card(card_id: int, payload: CardUpdate) -> dict:
+def update_card(
+    card_id: int,
+    payload: CardUpdate,
+    background_tasks: BackgroundTasks = None,
+) -> dict:
     updates = payload.model_dump(exclude_unset=True)
+    front_changed = False
+    back_changed = False
+    new_back_nonempty = False
+    effective_status = ""
 
     with closing(connect()) as conn, conn:
         current = conn.execute(
@@ -729,7 +677,6 @@ def update_card(card_id: int, payload: CardUpdate) -> dict:
 
         fields: list[str] = []
         params: list = []
-        front_changed = False
 
         if "front_md" in updates:
             front_md = (updates["front_md"] or "").strip()
@@ -750,17 +697,24 @@ def update_card(card_id: int, payload: CardUpdate) -> dict:
             params.extend([front_md, front_norm])
 
         if "back_md" in updates:
+            new_back_val = updates["back_md"] or ""
+            back_changed = new_back_val != (current["back_md"] or "")
+            new_back_nonempty = bool(new_back_val.strip())
             fields.append("back_md = ?")
-            params.append(updates["back_md"] or "")
+            params.append(new_back_val)
+        else:
+            new_back_nonempty = bool((current["back_md"] or "").strip())
 
         if "module_id" in updates:
             fields.extend(["module_id = ?", "group_id = ?"])
             params.extend([updates["module_id"], target_group])
 
+        effective_status = current["status"]
         if "status" in updates:
             status = updates["status"]
             if status not in STATUSES:
                 raise HTTPException(status_code=400, detail="不支持的状态")
+            effective_status = status
             fields.append("status = ?")
             params.append(status)
         else:
@@ -770,6 +724,7 @@ def update_card(card_id: int, payload: CardUpdate) -> dict:
                 and new_back.strip()
                 and current["status"] == "draft"
             ):
+                effective_status = "ready"
                 fields.append("status = 'ready'")
 
         if fields:
@@ -781,9 +736,25 @@ def update_card(card_id: int, payload: CardUpdate) -> dict:
             )
             if front_changed:
                 drop_vectors(conn, card_id)
+            if effective_status == "archived" or (back_changed and not new_back_nonempty):
+                similar.delete_back_chunks(conn, card_id)
             if target_group != current["group_id"]:
                 aliases.move_group(conn, card_id, target_group)
             if front_changed:
                 aliases.drop_self_aliases(conn, card_id, front_norm, target_group)
 
-        return _fetch_detail(conn, card_id)
+        detail = _fetch_detail(conn, card_id)
+
+    if background_tasks is not None and effective_status != "archived" and (
+        front_changed or back_changed
+    ):
+        need_back = new_back_nonempty and (front_changed or back_changed)
+        if front_changed or need_back:
+            background_tasks.add_task(
+                similar.refresh_card_vectors,
+                card_id,
+                load_settings(),
+                refresh_front=front_changed,
+                refresh_back=need_back,
+            )
+    return detail
