@@ -15,6 +15,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_chat_model": "",
     "ai_disable_thinking": True,
     "ai_thinking_param_mode": "chat_template_kwargs",
+    "ai_split_auto_run": False,
     "ai_answer_base_url": "",
     "ai_answer_api_key": "",
     "ai_answer_model": "",
@@ -42,6 +43,7 @@ class SettingsIn(BaseModel):
     ai_chat_model: str | None = None
     ai_disable_thinking: bool | None = None
     ai_thinking_param_mode: str | None = None
+    ai_split_auto_run: bool | None = None
     ai_answer_base_url: str | None = None
     ai_answer_api_key: str | None = None
     ai_answer_model: str | None = None

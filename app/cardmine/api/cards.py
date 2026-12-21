@@ -339,6 +339,7 @@ def _fetch_detail(conn: sqlite3.Connection, card_id: int) -> dict:
     detail = dict(row)
     settings = load_settings()
     detail["ai_configured"] = ai_split.client_for(settings).configured
+    detail["ai_split_auto_run"] = bool(settings.get("ai_split_auto_run", False))
     detail["ai_stale"] = bool(
         (detail.get("ai_back_md") or "").strip()
         and detail.get("ai_front_norm")

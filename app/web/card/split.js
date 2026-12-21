@@ -337,6 +337,10 @@ export function initSplitModal({ getBack, markClean }) {
     baselineSnapshot = serializeRows();
     syncAiControls();
     splitModal.hidden = false;
+    if (state.card?.ai_split_auto_run && state.card?.ai_configured !== false) {
+      runAiSplit();
+      return;
+    }
     const firstFront = splitRows.querySelector(".split-front");
     if (firstFront) firstFront.focus();
   }

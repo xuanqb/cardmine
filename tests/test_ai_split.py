@@ -389,6 +389,15 @@ class AiSplitTest(unittest.TestCase):
         detail = self.client.get(f"/api/cards/{card_id}")
         self.assertEqual(detail.status_code, 200)
         self.assertFalse(detail.json()["ai_configured"])
+        self.assertFalse(detail.json()["ai_split_auto_run"])
+
+        # 开启 ai_split_auto_run 后设置接口与详情接口均返回 true
+        settings_resp = self.client.put(
+            "/api/settings", json={"ai_split_auto_run": True}
+        )
+        self.assertEqual(settings_resp.status_code, 200)
+        self.assertTrue(settings_resp.json()["ai_split_auto_run"])
+        self.assertTrue(self.client.get(f"/api/cards/{card_id}").json()["ai_split_auto_run"])
 
         resp_missing = self.client.post("/api/cards/99999/split/suggest", json={})
         self.assertEqual(resp_missing.status_code, 404)
