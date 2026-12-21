@@ -60,6 +60,18 @@ def _cosine(left, right) -> float:
     return math.sumprod(left, right) / norm
 
 
+def load_vec(conn) -> None:
+    """加载 sqlite-vec 扩展：uv/部分 SQLite 默认禁止 load_extension，按需临时开启。"""
+    toggle = getattr(conn, "enable_load_extension", None)
+    if toggle is not None:
+        toggle(True)
+    try:
+        sqlite_vec.load(conn)
+    finally:
+        if toggle is not None:
+            toggle(False)
+
+
 def drop_vectors(conn, kp_id: int) -> None:
     """删除单卡向量，正面变更后由下次 backfill 按新文本重算。"""
     conn.execute("DELETE FROM kp_embedding WHERE kp_id = ?", (kp_id,))
@@ -71,7 +83,7 @@ def drop_vectors(conn, kp_id: int) -> None:
         return
     if sqlite_vec is not None:
         try:
-            sqlite_vec.load(conn)
+            load_vec(conn)
         except (sqlite3.Error, AttributeError, OSError):
             return
     try:
@@ -92,7 +104,7 @@ def prune_vec_orphans(conn) -> dict[str, int]:
         return {"removed": 0, "kept": 0}
     dim = int(match.group(1))
     try:
-        sqlite_vec.load(conn)
+        load_vec(conn)
     except (sqlite3.Error, AttributeError, OSError):
         return {"removed": 0, "kept": 0}
 
@@ -169,7 +181,7 @@ class VectorStore:
         self._ensure_table()
 
     def _ensure_vec_table(self) -> None:
-        sqlite_vec.load(self.conn)
+        load_vec(self.conn)
         row = self.conn.execute(
             "SELECT sql FROM sqlite_master WHERE name = 'vec_kp'"
         ).fetchone()

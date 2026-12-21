@@ -292,6 +292,17 @@ def detect_vec_dim(conn: sqlite3.Connection) -> int | None:
     return None
 
 
+def _load_vec(conn: sqlite3.Connection) -> None:
+    toggle = getattr(conn, "enable_load_extension", None)
+    if toggle is not None:
+        toggle(True)
+    try:
+        sqlite_vec.load(conn)
+    finally:
+        if toggle is not None:
+            toggle(False)
+
+
 def read_card_vector(
     conn: sqlite3.Connection, kp_id: int, dim: int | None
 ) -> tuple[float, ...] | None:
@@ -323,7 +334,7 @@ def read_card_vector(
     if vec_exists is None or sqlite_vec is None:
         return None
     try:
-        sqlite_vec.load(conn)
+        _load_vec(conn)
         row = conn.execute(
             "SELECT embedding FROM vec_kp WHERE kp_id = ?", (kp_id,)
         ).fetchone()
@@ -350,7 +361,7 @@ def load_all_card_vectors(
     ).fetchone()
     if vec_row is not None and sqlite_vec is not None:
         try:
-            sqlite_vec.load(conn)
+            _load_vec(conn)
             for row in conn.execute("SELECT kp_id, embedding FROM vec_kp"):
                 if row[1] is not None and len(row[1]) == stride:
                     vectors[int(row[0])] = unblob(row[1], dim)

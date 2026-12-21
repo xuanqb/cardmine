@@ -10,7 +10,7 @@
   - `app/cardmine/anki/`：多目标对等同步与 AnkiConnect 集成。
   - `app/cardmine/ai/`：LLM 客户端、AI 答案生成与多轮对话线程。
   - `app/cardmine/api/` 与 `app/web/`：FastAPI 接口与无构建原生 HTML/JS 页面。
-  - `scripts/`：`sync_prod_db.py`（SSH 拉取生产快照，目标读 `.env` 的 `CARDMINE_PROD_SSH`）与 `audit_aliases.py`（别名 `match_mode` 清洗，默认 `--dry-run`）。生产库挂载为容器 `/data/cardmine.db`；NAS 宿主机 `python3` 为 3.11（开发机用 `.venv/bin/python`，macOS 的 `sqlite3` 无 `load_extension`，无法直接读 `vec_kp` 虚拟表），生产侧导入 `app/` 的运维脚本优先走 `docker exec cardmine-app python3`。
+  - `scripts/`：`sync_prod_db.py`（SSH 拉取生产快照，目标读 `.env` 的 `CARDMINE_PROD_SSH`）与 `audit_aliases.py`（别名 `match_mode` 清洗，默认 `--dry-run`）。生产库挂载为容器 `/data/cardmine.db`；NAS 宿主机 `python3` 为 3.11（开发机 `.venv/bin/python` 需基于 `uv` 或 Homebrew Python 以支持 `sqlite-vec` 的 `load_extension`），生产侧导入 `app/` 的运维脚本优先走 `docker exec cardmine-app python3`。
 
 ## Agent skills
 
