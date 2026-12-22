@@ -115,6 +115,7 @@ export function createSimilarDetailController(containerEl, handlers) {
 
   let applyBtnEl = null;
   let dirtyBoxEl = null;
+  let backModeRowEl = null;
   let confirmBtnEl = null;
   let currentPaneEl = null;
   let peerPaneEl = null;
@@ -143,9 +144,19 @@ export function createSimilarDetailController(containerEl, handlers) {
     return Boolean(handlers && handlers.isDirty && handlers.isDirty());
   }
 
+  function bothBacksNonEmpty() {
+    const peerBack = (peerDetail && peerDetail.back_md) || "";
+    return hasBackContent() && Boolean(peerBack.trim());
+  }
+
   function syncDynamicState() {
     if (applyBtnEl) {
       applyBtnEl.textContent = hasBackContent() ? "追加到背面" : "填入背面";
+    }
+    if (backModeRowEl) {
+      const showBackMode = bothBacksNonEmpty();
+      backModeRowEl.hidden = !showBackMode;
+      if (!showBackMode) backChoice = "merge";
     }
     if (currentPaneEl) {
       const lbl = currentPaneEl.querySelector(".compare-label");
@@ -171,7 +182,7 @@ export function createSimilarDetailController(containerEl, handlers) {
     const next = current ? `${current}\n\n---\n\n${text}` : text;
     handlers.setBack(next);
     if (handlers.updateDirty) handlers.updateDirty();
-    syncDynamicState();
+    render();
     showToast(current ? "已追加到背面，记得保存" : "已填入背面，记得保存");
   }
 
@@ -349,7 +360,9 @@ export function createSimilarDetailController(containerEl, handlers) {
 
       const survivorId = survivorIsCurrent ? cardId : otherCard.id;
       const sourceId = survivorIsCurrent ? otherCard.id : cardId;
-      const backMode = computeBackMode(survivorIsCurrent, backChoice);
+      const backMode = bothBacksNonEmpty()
+        ? computeBackMode(survivorIsCurrent, backChoice)
+        : "merge";
 
       const result = await window.cm.fetchJSON("/api/cards/merge", {
         method: "POST",
@@ -388,6 +401,7 @@ export function createSimilarDetailController(containerEl, handlers) {
   function render() {
     applyBtnEl = null;
     dirtyBoxEl = null;
+    backModeRowEl = null;
     confirmBtnEl = null;
     currentPaneEl = null;
     peerPaneEl = null;
@@ -450,32 +464,31 @@ export function createSimilarDetailController(containerEl, handlers) {
         ),
       );
 
-      article.append(
-        buildSegmentedRow(
-          "合并后背面",
-          [
-            {
-              value: "merge",
-              label: "拼接两份",
-              title: "保留卡在前，用分隔线拼接两张卡的背面",
-            },
-            {
-              value: "current",
-              label: "只留当前卡",
-              title: "仅保留当前卡片的背面",
-            },
-            {
-              value: "similar",
-              label: "只留相似卡",
-              title: "仅保留相似卡片的背面",
-            },
-          ],
-          backChoice,
-          (val) => {
-            backChoice = val;
+      backModeRowEl = buildSegmentedRow(
+        "合并后背面",
+        [
+          {
+            value: "merge",
+            label: "拼接两份",
+            title: "保留卡在前，用分隔线拼接两张卡的背面",
           },
-        ),
+          {
+            value: "current",
+            label: "只留当前卡",
+            title: "仅保留当前卡片的背面",
+          },
+          {
+            value: "similar",
+            label: "只留相似卡",
+            title: "仅保留相似卡片的背面",
+          },
+        ],
+        backChoice,
+        (val) => {
+          backChoice = val;
+        },
       );
+      article.append(backModeRowEl);
 
       if (hasAnyNotes(currentCard, peerDetail)) {
         const opt = document.createElement("label");
