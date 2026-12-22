@@ -53,9 +53,7 @@ function showToast(message, isError = false) {
   }, 3000);
 }
 
-const excerpt = relUI.excerpt;
-
-const badge = relUI.badge;
+const { excerpt, badge, parseCandidateReason } = relUI;
 
 function getKeepSide(id) {
   return keepSide.get(id) || "left";
@@ -206,8 +204,6 @@ function backModeControl(item) {
   return row;
 }
 
-const parseCandidateReason = relUI.parseCandidateReason;
-
 function renderCandidate(item) {
   const card = document.createElement("article");
   card.className = "candidate";
@@ -355,13 +351,13 @@ const FILTER_KEY = "cardmine.review.filters";
 
 function readSavedFilters() {
   try {
-    return JSON.parse(sessionStorage.getItem(FILTER_KEY) || "null");
+    return JSON.parse(localStorage.getItem(FILTER_KEY) || "null");
   } catch {
     return null;
   }
 }
 
-// URL 带 query 时以 query 为准；裸链接进来才退回本标签页上次的筛选条件。
+// URL 带 query 时以 query 为准；裸链接进来才退回跨标签页记住的上次筛选条件。
 function restoreState() {
   const params = new URLSearchParams(window.location.search);
   const saved =
@@ -384,14 +380,21 @@ function restoreState() {
   document.getElementById("status-filter").value = state.status;
 }
 
-function persistState() {
+function persistState(save = false) {
   const params = new URLSearchParams({ status: state.status });
   if (state.q) params.set("q", state.q);
   if (state.groupId !== null) params.set("group_id", String(state.groupId));
   if (state.page > 1) params.set("page", String(state.page));
   window.history.replaceState(null, "", `/review?${params.toString()}`);
+  if (!save) return;
   try {
-    sessionStorage.setItem(FILTER_KEY, JSON.stringify(state));
+    const saved = {
+      status: state.status,
+      q: state.q,
+      groupId: state.groupId,
+      page: state.page,
+    };
+    localStorage.setItem(FILTER_KEY, JSON.stringify(saved));
   } catch {
     /* 隐私模式下忽略 */
   }
@@ -418,8 +421,8 @@ async function loadGroups() {
   }
 }
 
-async function loadCandidates(retried = false) {
-  persistState();
+async function loadCandidates(retried = false, save = false) {
+  persistState(save);
   const params = new URLSearchParams({
     page: state.page,
     page_size: state.pageSize,
@@ -727,7 +730,7 @@ document.getElementById("search").addEventListener(
     state.q = event.target.value.trim();
     state.page = 1;
     selected.clear();
-    loadCandidates();
+    loadCandidates(false, true);
   }, 300),
 );
 
@@ -735,14 +738,14 @@ groupFilter.addEventListener("change", (event) => {
   state.groupId = event.target.value ? Number(event.target.value) : null;
   state.page = 1;
   selected.clear();
-  loadCandidates();
+  loadCandidates(false, true);
 });
 
 document.getElementById("status-filter").addEventListener("change", (event) => {
   state.status = event.target.value;
   state.page = 1;
   selected.clear();
-  loadCandidates();
+  loadCandidates(false, true);
 });
 
 document.getElementById("select-all").addEventListener("click", () => {
@@ -766,13 +769,13 @@ for (const [action, button] of Object.entries(batchButtons)) {
 document.getElementById("prev").addEventListener("click", () => {
   if (state.page > 1) {
     state.page -= 1;
-    loadCandidates();
+    loadCandidates(false, true);
   }
 });
 document.getElementById("next").addEventListener("click", () => {
   if (state.page * state.pageSize < state.total) {
     state.page += 1;
-    loadCandidates();
+    loadCandidates(false, true);
   }
 });
 
@@ -793,5 +796,5 @@ scanButton.addEventListener("click", () => runScan("verify"));
 scanFastButton.addEventListener("click", () => runScan("vector"));
 
 restoreState();
-loadGroups().then(loadCandidates);
+loadGroups().then(() => loadCandidates());
 loadActions();
