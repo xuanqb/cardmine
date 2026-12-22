@@ -9,6 +9,7 @@ import {
   canSave,
   getBack,
   initEditor,
+  isDirty,
   markClean,
   renderPreview,
   save,
@@ -25,7 +26,7 @@ import {
   renderVariants,
 } from "./card/info.js";
 import { renderCardQueueNav } from "./card/queue.js";
-import { initSimilarPanel } from "./card/similar.js";
+import { initSimilarPanel, isSimilarModalOpen } from "./card/similar.js";
 import { initSplitModal } from "./card/split.js";
 import { cardId, showToast, state } from "./card/state.js";
 
@@ -49,7 +50,13 @@ async function init() {
 
     initEditor({ onSaved: renderCardSections });
     initSplitModal({ getBack, markClean });
-    initSimilarPanel({ getBack, setBack, updateDirty });
+    initSimilarPanel({
+      getBack,
+      setBack,
+      updateDirty,
+      isDirty,
+      saveCard: () => save(undefined, renderCardSections),
+    });
     initAIChat({ getBack, setBack });
 
     renderCardSections();
@@ -60,6 +67,9 @@ async function init() {
     await loadThreads();
 
     document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && isSimilarModalOpen()) {
+        return;
+      }
       if (event.key === "Escape" && isAIDrawerOpen()) {
         closeAIDrawer();
         return;

@@ -52,6 +52,31 @@ def _copy_mentions(conn, mentions: list[dict], kp_id: int) -> list[int]:
     return created
 
 
+def combine_merge_back(
+    survivor_back: str | None,
+    source_backs: list[str | None],
+    back_mode: str = "merge",
+) -> str:
+    """按合并策略计算保留卡背面：拼接、仅保留保留卡或仅保留被合并卡。"""
+    if back_mode not in ("merge", "survivor", "source"):
+        raise ReviewError("无效的背面合并方式")
+    if back_mode == "source" and len(source_backs) != 1:
+        raise ReviewError("仅合并两张卡时才支持保留被合并卡背面")
+    if back_mode == "survivor":
+        return (survivor_back or "").strip()
+    if back_mode == "source":
+        return (source_backs[0] or "").strip()
+    merged = (survivor_back or "").strip()
+    sections = {merged} if merged else set()
+    for raw in source_backs:
+        part = (raw or "").strip()
+        if not part or part in sections:
+            continue
+        sections.add(part)
+        merged = f"{merged}\n\n---\n\n{part}" if merged else part
+    return merged
+
+
 def invalidate_pending_candidates(conn, card_id: int) -> tuple[list[dict], list[dict]]:
     """删除涉及指定卡片的待审核重复候选，并收敛失去候选的 pending 提及。
 

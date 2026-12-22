@@ -1375,9 +1375,7 @@ function renderMergeWarnings() {
       notesByTarget.set(key, (notesByTarget.get(key) || 0) + 1);
     }
   }
-  const warnings = [
-    "合并后保留卡会回到草稿状态，请确认背面或手动生成 AI 答案后再同步。",
-  ];
+  const warnings = ["合并后保留卡保持原有状态，请确认背面后再同步。"];
   if (modules.size > 1) {
     warnings.push("所选卡片来自多个模块，合并后保留卡仍留在原模块。");
   }

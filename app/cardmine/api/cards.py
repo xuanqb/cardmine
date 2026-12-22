@@ -1,6 +1,6 @@
 import sqlite3
 from contextlib import closing
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -443,12 +443,15 @@ class CardMerge(BaseModel):
     survivor_id: int = Field(ge=1)
     source_ids: list[int] = Field(min_length=1)
     delete_unclaimed_notes: bool = False
+    back_mode: Literal["merge", "survivor", "source"] = "merge"
 
 
 @router.post("/cards/merge")
-def merge_cards(payload: CardMerge) -> dict:
+def merge_cards(payload: CardMerge, background_tasks: BackgroundTasks) -> dict:
     try:
-        result = review.merge_cards(payload.survivor_id, payload.source_ids)
+        result = review.merge_cards(
+            payload.survivor_id, payload.source_ids, back_mode=payload.back_mode
+        )
     except review.ReviewError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
@@ -466,6 +469,14 @@ def merge_cards(payload: CardMerge) -> dict:
 
     with closing(connect()) as conn:
         result["card"] = _fetch_detail(conn, payload.survivor_id)
+
+    if background_tasks is not None:
+        background_tasks.add_task(
+            similar.refresh_card_vectors,
+            payload.survivor_id,
+            load_settings(),
+            refresh_back=True,
+        )
     return result
 
 

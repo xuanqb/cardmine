@@ -624,7 +624,7 @@ def mark_deleted_notes(deleted_items: list[dict]) -> None:
             )
 
 
-def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
+def merge_cards(survivor_id: int, source_ids: list[int], back_mode: str = "merge") -> dict:
     """把手动多选的卡片并入一张存活卡，整次合并只留一条可撤销记录。"""
     sources: list[int] = []
     for raw in source_ids:
@@ -757,14 +757,12 @@ def merge_cards(survivor_id: int, source_ids: list[int]) -> dict:
             and survivor_note_ids.get(int(row["target_id"])) != row["anki_note_id"]
         ]
 
-        merged_back = (survivor["back_md"] or "").strip()
-        sections = {merged_back} if merged_back else set()
-        for row in sorted(source_rows, key=lambda item: item["id"]):
-            part = (row["back_md"] or "").strip()
-            if not part or part in sections:
-                continue
-            sections.add(part)
-            merged_back = f"{merged_back}\n\n---\n\n{part}" if merged_back else part
+        from .review_relations import combine_merge_back
+        merged_back = combine_merge_back(
+            survivor["back_md"],
+            [row["back_md"] for row in sorted(source_rows, key=lambda item: item["id"])],
+            back_mode,
+        )
 
         now = utc_now()
         payload = {

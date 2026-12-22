@@ -416,6 +416,117 @@ class SimilarCardTest(unittest.TestCase):
                 ).fetchone()["back_md"]
                 self.assertIn("故障测试", saved)
 
+    def test_merge_cards_back_mode_and_background_refresh(self):
+        from cardmine import review
+
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            k1 = self._insert_card(
+                conn,
+                "B+ 树适合范围查询吗？",
+                "保留卡初始答案，长度超过二十个字符以便切分。",
+                g1,
+                status="ready",
+                front_vec=[1.0, 0.0, 0.0, 0.0],
+            )
+            k2 = self._insert_card(
+                conn,
+                "为什么 B+ 树范围查询快？",
+                "来源卡答案：叶子节点有双向链表，顺序扫描高效。",
+                g1,
+                status="draft",
+                front_vec=[0.9, 0.1, 0.0, 0.0],
+            )
+            k3 = self._insert_card(
+                conn,
+                "第三张相似卡",
+                "第三张卡片的答案内容。",
+                g1,
+                status="draft",
+                front_vec=[0.85, 0.15, 0.0, 0.0],
+            )
+
+        calls = []
+
+        def fake_embed(texts):
+            calls.append(list(texts))
+            return [[0.0, 1.0, 0.0, 0.0] for _ in texts]
+
+        fake_client = mock.Mock(embeddings_configured=True)
+        fake_client.embed.side_effect = fake_embed
+
+        with (
+            mock.patch("cardmine.api.cards.load_settings", return_value=_fake_settings(dim=4)),
+            mock.patch.object(similar, "_build_client", return_value=fake_client),
+        ):
+            client = TestClient(app)
+            # 1) 多卡时不允许 back_mode="source"
+            bad = client.post(
+                "/api/cards/merge",
+                json={
+                    "survivor_id": k1,
+                    "source_ids": [k2, k3],
+                    "back_mode": "source",
+                },
+            )
+            self.assertEqual(bad.status_code, 400)
+            self.assertIn("仅合并两张卡", bad.json()["detail"])
+
+            # 2) 单对合并 back_mode="source" -> 只留来源卡背面、保留卡维持 ready、后台刷新背面分块
+            merged = client.post(
+                "/api/cards/merge",
+                json={
+                    "survivor_id": k1,
+                    "source_ids": [k2],
+                    "back_mode": "source",
+                },
+            )
+            self.assertEqual(merged.status_code, 200)
+            card = merged.json()["card"]
+            self.assertEqual(card["status"], "ready")
+            self.assertEqual(card["back_md"], "来源卡答案：叶子节点有双向链表，顺序扫描高效。")
+            self.assertEqual(len(calls), 1)
+            with closing(db.connect()) as conn:
+                status = similar.back_index_status(conn, 4)
+                k1_chunks = conn.execute(
+                    "SELECT COUNT(*) FROM kp_back_chunk WHERE kp_id = ?", (k1,)
+                ).fetchone()[0]
+                k2_chunks = conn.execute(
+                    "SELECT COUNT(*) FROM kp_back_chunk WHERE kp_id = ?", (k2,)
+                ).fetchone()[0]
+            self.assertEqual(status["indexed_cards"], 1)
+            self.assertEqual(status["stale_cards"], 1)  # 仅剩未合并的 k3
+            self.assertGreaterEqual(k1_chunks, 1)
+            self.assertEqual(k2_chunks, 0)
+
+            # 3) 撤销后双方原背面恢复
+            review.undo_action(merged.json()["action_id"])
+            with closing(db.connect()) as conn:
+                r1 = conn.execute(
+                    "SELECT back_md FROM knowledge_point WHERE id = ?", (k1,)
+                ).fetchone()["back_md"]
+                r2 = conn.execute(
+                    "SELECT back_md FROM knowledge_point WHERE id = ?", (k2,)
+                ).fetchone()["back_md"]
+            self.assertIn("保留卡初始答案", r1)
+            self.assertIn("来源卡答案", r2)
+
+            # 4) back_mode="survivor" -> 丢弃来源卡背面，不拼接
+            surv_only = client.post(
+                "/api/cards/merge",
+                json={
+                    "survivor_id": k1,
+                    "source_ids": [k3],
+                    "back_mode": "survivor",
+                },
+            )
+            self.assertEqual(surv_only.status_code, 200)
+            self.assertEqual(
+                surv_only.json()["card"]["back_md"],
+                "保留卡初始答案，长度超过二十个字符以便切分。",
+            )
+            self.assertNotIn("第三张卡片", surv_only.json()["card"]["back_md"])
+
 
 if __name__ == "__main__":
     unittest.main()

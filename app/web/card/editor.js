@@ -510,7 +510,7 @@ export async function save(statusOverride, onSaved) {
   const nextStatus = statusOverride || statusSelect.value;
   if (nextStatus === "ready" && !getBack().trim()) {
     showToast("背面为空，先补充内容再整理", true);
-    return;
+    return false;
   }
   saveButton.disabled = true;
   saveReadyButton.disabled = true;
@@ -533,8 +533,10 @@ export async function save(statusOverride, onSaved) {
     setBaseTitle(updated.front_md);
     markClean();
     showToast("已保存" + (nextStatus === "ready" ? "并整理" : ""));
+    return true;
   } catch (error) {
     showToast(error.message || "保存失败", true);
+    return false;
   } finally {
     saveButton.disabled = false;
     saveReadyButton.disabled = false;

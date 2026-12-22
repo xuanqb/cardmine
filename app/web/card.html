@@ -314,31 +314,32 @@
             </section>
 
             <section class="info-section" id="similar-section">
-              <details
-                class="info-details"
-                id="similar-details"
-                data-fold-key="similar"
-                open
-              >
-                <summary class="info-summary">
+              <div class="similar-entry-row">
+                <span class="similar-entry-label">
                   <span>相似卡</span>
                   <span class="tree-count" id="similar-count" hidden>0</span>
-                </summary>
-                <div class="similar-notice" id="similar-notice" hidden>
-                  <span
-                    class="similar-notice-text"
-                    id="similar-notice-text"
-                  ></span>
-                  <a
-                    class="similar-notice-link"
-                    href="/settings#maintenance"
-                    target="_blank"
-                    rel="noopener"
-                    >去维护页</a
-                  >
-                </div>
-                <ul class="similar-list" id="similar-list"></ul>
-              </details>
+                </span>
+                <button
+                  type="button"
+                  class="ghost similar-open-btn"
+                  id="similar-open"
+                >
+                  查看 / 合并
+                </button>
+              </div>
+              <div class="similar-notice" id="similar-notice" hidden>
+                <span
+                  class="similar-notice-text"
+                  id="similar-notice-text"
+                ></span>
+                <a
+                  class="similar-notice-link"
+                  href="/settings#maintenance"
+                  target="_blank"
+                  rel="noopener"
+                  >去维护页</a
+                >
+              </div>
             </section>
 
             <section class="info-section" id="conflict-section" hidden>
@@ -635,6 +636,68 @@
             <button type="button" class="ghost" id="split-cancel">取消</button>
             <button type="button" id="split-confirm">确认拆卡</button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="similar-modal" hidden>
+      <div
+        class="modal similar-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="similar-modal-title"
+      >
+        <div class="similar-modal-head">
+          <div class="split-title-group">
+            <h2 id="similar-modal-title">相似卡</h2>
+            <p class="split-subtitle" id="similar-modal-subtitle">
+              同组未归档 · 正面与背面分块向量检索
+            </p>
+          </div>
+          <div class="split-head-tools">
+            <button
+              type="button"
+              class="ghost split-tool-btn"
+              id="similar-refresh"
+            >
+              刷新
+            </button>
+            <button
+              type="button"
+              class="ghost split-tool-btn"
+              id="similar-close"
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+
+        <div
+          class="similar-notice similar-modal-notice"
+          id="similar-modal-notice"
+          hidden
+        >
+          <span
+            class="similar-notice-text"
+            id="similar-modal-notice-text"
+          ></span>
+          <a
+            class="similar-notice-link"
+            href="/settings#maintenance"
+            target="_blank"
+            rel="noopener"
+            >去维护页</a
+          >
+        </div>
+
+        <div class="similar-modal-body">
+          <aside class="similar-modal-list-pane" aria-label="相似卡列表">
+            <ul class="similar-list" id="similar-list"></ul>
+          </aside>
+          <section
+            class="similar-modal-detail-pane"
+            id="similar-detail"
+          ></section>
         </div>
       </div>
     </div>
