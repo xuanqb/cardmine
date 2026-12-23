@@ -170,6 +170,60 @@ def append_message(
         }
 
 
+def update_message(message_id: int, content: str, status: str) -> dict:
+    with closing(connect()) as conn, conn:
+        row = conn.execute(
+            "SELECT id, thread_id, created_at FROM ai_message WHERE id = ?",
+            (message_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError("消息不存在")
+        conn.execute(
+            "UPDATE ai_message SET content = ?, status = ? WHERE id = ?",
+            (content, status, message_id),
+        )
+        if status != "streaming":
+            conn.execute(
+                "UPDATE ai_thread SET updated_at = ? WHERE id = ?",
+                (utc_now(), row["thread_id"]),
+            )
+        return {
+            "id": row["id"],
+            "thread_id": row["thread_id"],
+            "role": "assistant",
+            "content": content,
+            "status": status,
+            "created_at": row["created_at"],
+        }
+
+
+def delete_message(message_id: int) -> None:
+    with closing(connect()) as conn, conn:
+        conn.execute("DELETE FROM ai_message WHERE id = ?", (message_id,))
+
+
+def sweep_streaming_messages() -> int:
+    """服务启动时清理残留的 streaming 占位消息：空内容删除，已有内容收口为 interrupted。"""
+    with closing(connect()) as conn, conn:
+        deleted = conn.execute(
+            "DELETE FROM ai_message WHERE status = 'streaming' AND TRIM(content) = ''"
+        ).rowcount
+        updated = conn.execute(
+            "UPDATE ai_message SET status = 'interrupted' WHERE status = 'streaming'"
+        ).rowcount
+        return int(deleted) + int(updated)
+
+
+def latest_message(thread_id: int) -> dict | None:
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT id, role, content, status, created_at FROM ai_message "
+            "WHERE thread_id = ? ORDER BY id DESC LIMIT 1",
+            (thread_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
 def _history(conn, thread_id: int) -> list[dict]:
     rows = conn.execute(
         "SELECT role, content FROM ai_message WHERE thread_id = ? "

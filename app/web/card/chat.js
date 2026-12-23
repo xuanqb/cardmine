@@ -1,3 +1,8 @@
+import {
+  readRememberedThreadId as readStoredThreadId,
+  readSSE,
+  saveRememberedThreadId as writeStoredThreadId,
+} from "./chat-sse.js";
 import { renderMarkdown } from "./markdown.js";
 import { cardId, showToast, state } from "./state.js";
 
@@ -19,18 +24,43 @@ const aiInput = document.getElementById("ai-input");
 const aiSend = document.getElementById("ai-send");
 const aiStop = document.getElementById("ai-stop");
 
-let aiBusy = false;
+const THREAD_STORAGE_KEY = `cardmine.card.aiThread.${cardId}`;
+
 let aiThreads = [];
 let activeThreadId = null;
+let generatingThreadId = null;
+let aiRequestPending = false;
+let aiStopping = false;
 let aiStreamController = null;
+let aiStreamSeq = 0;
 let aiMessagesPinned = true;
 let editorHandlers = {
   getBack: () => "",
   setBack: () => {},
 };
 
+function readRememberedThreadId() {
+  return readStoredThreadId(THREAD_STORAGE_KEY);
+}
+
+function saveRememberedThreadId(threadId) {
+  writeStoredThreadId(THREAD_STORAGE_KEY, threadId);
+}
+
 function activeThread() {
   return aiThreads.find((thread) => thread.id === activeThreadId) || null;
+}
+
+function isBusy() {
+  return generatingThreadId !== null || aiRequestPending;
+}
+
+function isViewingGeneratingThread() {
+  return (
+    activeThreadId !== null &&
+    generatingThreadId !== null &&
+    activeThreadId === generatingThreadId
+  );
 }
 
 function scrollChat(force) {
@@ -73,9 +103,19 @@ export function closeAIDrawer() {
   document.body.classList.remove("drawer-open", "drawer-instant");
 }
 
+function disconnectStream() {
+  aiStreamSeq += 1;
+  if (aiStreamController) {
+    aiStreamController.abort();
+    aiStreamController = null;
+  }
+}
+
 export function renderAI() {
   const card = state.card;
   const hasAnswer = Boolean((card.ai_back_md || "").trim());
+  const busy = isBusy();
+  const viewingRunning = isViewingGeneratingThread();
 
   const stale = hasAnswer && Boolean(card.ai_stale);
   aiMeta.classList.toggle("stale", stale);
@@ -87,18 +127,23 @@ export function renderAI() {
   const thread = activeThread();
   aiThreadStale.hidden = !(thread && thread.stale);
   aiThreadDelete.hidden = !thread;
-  aiGenerate.disabled = aiBusy;
-  aiThreadNew.disabled = aiBusy;
-  aiThreadDelete.disabled = aiBusy;
-  aiThreadSelect.disabled = aiBusy || !aiThreads.length;
-  aiInput.disabled = aiBusy;
-  aiSend.disabled = aiBusy;
-  aiStop.hidden = !aiBusy;
-  aiStatus.textContent = aiBusy
-    ? "生成中…"
-    : thread
-      ? `${thread.message_count} 条消息`
-      : "选择或新建一个对话";
+  aiGenerate.disabled = busy;
+  aiThreadNew.disabled = busy;
+  aiThreadDelete.disabled = viewingRunning || aiRequestPending;
+  aiThreadSelect.disabled = !aiThreads.length;
+  aiInput.disabled = busy;
+  aiSend.disabled = busy;
+  aiStop.hidden = generatingThreadId === null;
+  aiStop.disabled = aiStopping;
+  if (viewingRunning || aiRequestPending) {
+    aiStatus.textContent = "生成中…";
+  } else if (generatingThreadId !== null) {
+    aiStatus.textContent = "另一对话生成中…";
+  } else if (thread) {
+    aiStatus.textContent = `${thread.message_count} 条消息`;
+  } else {
+    aiStatus.textContent = "选择或新建一个对话";
+  }
 }
 
 function renderThreadOptions() {
@@ -109,11 +154,20 @@ function renderThreadOptions() {
     return;
   }
   for (const thread of aiThreads) {
-    const label = thread.stale ? `${thread.title} · 旧题面` : thread.title;
+    const tags = [];
+    if (thread.id === generatingThreadId || thread.generating) {
+      tags.push("生成中");
+    }
+    if (thread.stale) {
+      tags.push("旧题面");
+    }
+    const label = tags.length
+      ? `${thread.title} · ${tags.join(" · ")}`
+      : thread.title;
     aiThreadSelect.append(new Option(label, String(thread.id)));
   }
   aiThreadSelect.value = activeThreadId ? String(activeThreadId) : "";
-  aiThreadSelect.disabled = aiBusy;
+  aiThreadSelect.disabled = false;
 }
 
 function adoptAI() {
@@ -163,16 +217,33 @@ async function setCurrentAnswer(messageId, button) {
   }
 }
 
-function messageElement(message) {
+function appendRetryButton(container, label) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost link-button";
+  button.textContent = label;
+  button.addEventListener("click", () => retryThread());
+  container.append(button);
+}
+
+function messageElement(message, { allowRetry = false } = {}) {
   const article = document.createElement("article");
   article.className = `ai-message ${message.role}`;
+  if (message.id) {
+    article.dataset.messageId = String(message.id);
+  }
 
   const head = document.createElement("div");
   head.className = "ai-message-head";
   const role = document.createElement("span");
   role.textContent = message.role === "user" ? "我" : "AI";
   head.append(role);
-  if (message.status === "interrupted") {
+  if (message.status === "streaming") {
+    const badge = document.createElement("span");
+    badge.className = "ai-message-badge";
+    badge.textContent = "生成中";
+    head.append(badge);
+  } else if (message.status === "interrupted") {
     const badge = document.createElement("span");
     badge.className = "ai-message-badge";
     badge.textContent = "未完成";
@@ -192,7 +263,11 @@ function messageElement(message) {
   const body = document.createElement("div");
   body.className = "markdown-body ai-message-body";
   if (message.role === "assistant") {
-    renderMarkdown(message.content || "", body);
+    if (message.status === "streaming" && !(message.content || "").trim()) {
+      body.textContent = "…";
+    } else {
+      renderMarkdown(message.content || "", body);
+    }
   } else {
     body.textContent = message.content || "";
   }
@@ -232,6 +307,20 @@ function messageElement(message) {
       actions.append(adopt, append, clear);
     }
     article.append(actions);
+  } else if (
+    allowRetry &&
+    message.role === "assistant" &&
+    message.status === "interrupted"
+  ) {
+    const actions = document.createElement("div");
+    actions.className = "ai-message-actions";
+    appendRetryButton(actions, "重试");
+    article.append(actions);
+  } else if (allowRetry && message.role === "user") {
+    const actions = document.createElement("div");
+    actions.className = "ai-message-actions";
+    appendRetryButton(actions, "重新生成");
+    article.append(actions);
   }
   return article;
 }
@@ -246,149 +335,75 @@ function renderChat(messages) {
     aiMessages.append(empty);
     return;
   }
-  for (const message of messages) {
-    aiMessages.append(messageElement(message));
-  }
+  const canRetry = !isBusy();
+  messages.forEach((message, index) => {
+    const isLast = index === messages.length - 1;
+    aiMessages.append(
+      messageElement(message, { allowRetry: canRetry && isLast }),
+    );
+  });
   scrollChat(true);
 }
 
-async function openThread(threadId) {
-  activeThreadId = Number(threadId);
-  renderThreadOptions();
-  try {
-    const data = await window.cm.fetchJSON(
-      `/api/ai-threads/${activeThreadId}/messages`,
+function removeEmptyHint() {
+  const empty = aiMessages.querySelector(".ai-empty");
+  if (empty) empty.remove();
+}
+
+function ensureStreamingBubble(messageId) {
+  if (messageId) {
+    const existing = aiMessages.querySelector(
+      `article.ai-message.assistant[data-message-id="${messageId}"] .ai-message-body`,
     );
-    renderChat(data.messages || []);
-  } catch (error) {
-    showToast(error.message || "对话加载失败", true);
-    renderChat([]);
+    if (existing) return existing;
   }
-  renderAI();
-}
-
-export async function loadThreads(preferredId) {
-  try {
-    const data = await window.cm.fetchJSON(`/api/cards/${cardId}/ai-threads`);
-    aiThreads = data.threads || [];
-  } catch (error) {
-    showToast(error.message || "对话列表加载失败", true);
-    return;
-  }
-  if (!aiThreads.length) {
-    activeThreadId = null;
-    renderThreadOptions();
-    renderChat([]);
-    renderAI();
-    return;
-  }
-  const next =
-    aiThreads.find((thread) => thread.id === preferredId) ||
-    aiThreads.find((thread) => thread.id === activeThreadId) ||
-    aiThreads[0];
-  await openThread(next.id);
-}
-
-async function createThread(title) {
-  const data = await window.cm.fetchJSON(`/api/cards/${cardId}/ai-threads`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: title || "" }),
+  removeEmptyHint();
+  const article = messageElement({
+    id: messageId || 0,
+    role: "assistant",
+    content: "",
+    status: "streaming",
   });
-  aiThreads.unshift(data.thread);
-  activeThreadId = data.thread.id;
-  renderThreadOptions();
-  renderChat([]);
-  renderAI();
-  return data.thread;
-}
-
-function parseSSE(block) {
-  let name = "message";
-  const dataLines = [];
-  for (const line of block.split("\n")) {
-    if (line.startsWith("event:")) {
-      name = line.slice(6).trim();
-    } else if (line.startsWith("data:")) {
-      dataLines.push(line.slice(5).trimStart());
-    }
-  }
-  if (!dataLines.length) return null;
-  try {
-    return { name, data: JSON.parse(dataLines.join("\n")) };
-  } catch (error) {
-    return null;
-  }
-}
-
-function createStreamingBubble() {
-  const article = document.createElement("article");
-  article.className = "ai-message assistant";
-  const head = document.createElement("div");
-  head.className = "ai-message-head";
-  const role = document.createElement("span");
-  role.textContent = "AI";
-  const badge = document.createElement("span");
-  badge.className = "ai-message-badge";
-  badge.textContent = "生成中";
-  head.append(role, badge);
-  const body = document.createElement("div");
-  body.className = "markdown-body ai-message-body";
-  body.textContent = "…";
-  article.append(head, body);
   aiMessages.append(article);
   scrollChat(true);
-  return body;
+  return article.querySelector(".ai-message-body");
 }
 
-async function sendMessageText(text) {
-  const content = (text || "").trim();
-  if (aiBusy || !content) return;
-
-  aiBusy = true;
-  aiError.hidden = true;
-  aiError.textContent = "";
-  aiInput.value = "";
-  renderAI();
-
-  let threadId = activeThreadId;
-  let frame = 0;
-  let stopped = false;
+async function refreshCardQuietly() {
   try {
-    if (!threadId) {
-      const thread = await createThread("");
-      threadId = thread.id;
-    }
+    state.card = await window.cm.fetchJSON(`/api/cards/${cardId}`);
+  } catch (error) {
+    /* 保留当前卡片状态 */
+  }
+}
 
-    aiMessages.append(
-      messageElement({ id: 0, role: "user", content, status: "done" }),
-    );
-    scrollChat(true);
-    const bubble = createStreamingBubble();
+async function consumeRunStream(url, options, hooks = {}) {
+  disconnectStream();
+  const seq = aiStreamSeq;
+  const controller = new AbortController();
+  aiStreamController = controller;
 
-    const controller = new AbortController();
-    aiStreamController = controller;
-    let accumulated = "";
-    let streamError = "";
-    const paint = () => {
-      frame = 0;
+  let frame = 0;
+  let accumulated = hooks.initialText || "";
+  let bubble = hooks.bubble || null;
+  let terminal = false;
+  let streamError = "";
+  let targetThreadId = hooks.threadId || activeThreadId;
+
+  const paint = () => {
+    frame = 0;
+    if (!bubble || seq !== aiStreamSeq) return;
+    if (accumulated) {
       renderMarkdown(accumulated, bubble);
-      scrollChat(false);
-    };
-    const handle = (event) => {
-      if (!event) return;
-      if (event.name === "delta") {
-        accumulated += event.data.text || "";
-        if (!frame) frame = requestAnimationFrame(paint);
-      } else if (event.name === "error") {
-        streamError = event.data.message || "生成失败";
-      }
-    };
+    } else {
+      bubble.textContent = "…";
+    }
+    scrollChat(false);
+  };
 
-    const response = await fetch(`/api/ai-threads/${threadId}/messages`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
+  try {
+    const response = await fetch(url, {
+      ...options,
       signal: controller.signal,
     });
     if (!response.ok) {
@@ -399,77 +414,304 @@ async function sendMessageText(text) {
       } catch (error) {
         /* 保留状态码提示 */
       }
-      throw new Error(message);
+      const err = new Error(message);
+      err.status = response.status;
+      throw err;
     }
-    if (!response.body) throw new Error("浏览器不支持流式响应");
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let index;
-      while ((index = buffer.indexOf("\n\n")) >= 0) {
-        const block = buffer.slice(0, index);
-        buffer = buffer.slice(index + 2);
-        handle(parseSSE(block));
+    aiRequestPending = false;
+    await readSSE(response, (event) => {
+      if (seq !== aiStreamSeq) return;
+      if (event.name === "started") {
+        targetThreadId = event.data.thread_id || targetThreadId;
+        generatingThreadId = targetThreadId;
+        if (event.data.thread) {
+          const exists = aiThreads.some(
+            (thread) => thread.id === event.data.thread.id,
+          );
+          if (!exists) aiThreads.unshift(event.data.thread);
+          activeThreadId = event.data.thread.id;
+          saveRememberedThreadId(activeThreadId);
+        }
+        renderThreadOptions();
+        if (hooks.onStarted) hooks.onStarted(event.data);
+        bubble = ensureStreamingBubble(event.data.message_id);
+        renderAI();
+      } else if (event.name === "snapshot") {
+        targetThreadId = event.data.thread_id || targetThreadId;
+        generatingThreadId = targetThreadId;
+        accumulated = event.data.text || "";
+        bubble = ensureStreamingBubble(event.data.message_id);
+        paint();
+        renderThreadOptions();
+        renderAI();
+      } else if (event.name === "delta") {
+        accumulated += event.data.text || "";
+        if (!bubble) bubble = ensureStreamingBubble(event.data.message_id);
+        if (!frame) frame = requestAnimationFrame(paint);
+      } else if (event.name === "done") {
+        terminal = true;
+      } else if (event.name === "interrupted") {
+        terminal = true;
+      } else if (event.name === "ended") {
+        terminal = true;
+      } else if (event.name === "error") {
+        terminal = true;
+        streamError = event.data.message || "生成失败";
       }
-    }
-    if (buffer.trim()) handle(parseSSE(buffer));
+    });
+
     if (frame) {
       cancelAnimationFrame(frame);
       frame = 0;
     }
     paint();
-    if (streamError) throw new Error(streamError);
-  } catch (error) {
-    if (error.name === "AbortError") {
-      stopped = true;
-      showToast("已停止生成");
-    } else {
+    if (seq !== aiStreamSeq) return;
+    if (streamError) {
       aiError.hidden = false;
-      aiError.textContent = error.message || "生成失败";
+      aiError.textContent = streamError;
+    }
+    if (terminal || generatingThreadId === targetThreadId) {
+      generatingThreadId = null;
+      await refreshCardQuietly();
+      await loadThreads(activeThreadId, {
+        preserveError: Boolean(streamError),
+      });
+    }
+  } catch (error) {
+    if (frame) {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    if (error.name === "AbortError" || seq !== aiStreamSeq) return;
+    aiError.hidden = false;
+    aiError.textContent = error.message || "生成失败";
+    if (error.status === 409) {
+      await loadThreads(undefined, { preserveError: true });
     }
   } finally {
     if (frame) cancelAnimationFrame(frame);
-    aiStreamController = null;
-    aiBusy = false;
-    try {
-      state.card = await window.cm.fetchJSON(`/api/cards/${cardId}`);
-    } catch (error) {
-      /* 保留当前卡片状态 */
+    if (seq === aiStreamSeq) {
+      aiStreamController = null;
+      aiRequestPending = false;
+      renderAI();
     }
-    if (stopped) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    await loadThreads(threadId);
   }
 }
 
+async function openThread(threadId, { preserveError = false } = {}) {
+  disconnectStream();
+  activeThreadId = Number(threadId);
+  saveRememberedThreadId(activeThreadId);
+  if (!preserveError) {
+    aiError.hidden = true;
+    aiError.textContent = "";
+  }
+  renderThreadOptions();
+  try {
+    const data = await window.cm.fetchJSON(
+      `/api/ai-threads/${activeThreadId}/messages`,
+    );
+    if (data.generating) {
+      generatingThreadId = activeThreadId;
+    } else if (generatingThreadId === activeThreadId) {
+      generatingThreadId = null;
+    }
+    renderThreadOptions();
+    renderChat(data.messages || []);
+    renderAI();
+    if (data.generating) {
+      const bubble = ensureStreamingBubble(data.streaming_message_id);
+      await consumeRunStream(
+        `/api/ai-threads/${activeThreadId}/stream`,
+        { method: "GET" },
+        { threadId: activeThreadId, bubble },
+      );
+    }
+  } catch (error) {
+    showToast(error.message || "对话加载失败", true);
+    renderChat([]);
+    renderAI();
+  }
+}
+
+export async function loadThreads(preferredId, options = {}) {
+  try {
+    const data = await window.cm.fetchJSON(`/api/cards/${cardId}/ai-threads`);
+    aiThreads = data.threads || [];
+    generatingThreadId = data.active_thread_id || null;
+  } catch (error) {
+    showToast(error.message || "对话列表加载失败", true);
+    return;
+  }
+  if (!aiThreads.length) {
+    disconnectStream();
+    activeThreadId = null;
+    saveRememberedThreadId(null);
+    renderThreadOptions();
+    renderChat([]);
+    renderAI();
+    return;
+  }
+  const rememberedId = readRememberedThreadId();
+  const next =
+    aiThreads.find((thread) => thread.id === preferredId) ||
+    aiThreads.find((thread) => thread.id === generatingThreadId) ||
+    aiThreads.find((thread) => thread.id === rememberedId) ||
+    aiThreads[0];
+  await openThread(next.id, options);
+}
+
+async function createThread(title) {
+  const data = await window.cm.fetchJSON(`/api/cards/${cardId}/ai-threads`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: title || "" }),
+  });
+  aiThreads.unshift(data.thread);
+  activeThreadId = data.thread.id;
+  saveRememberedThreadId(activeThreadId);
+  renderThreadOptions();
+  renderChat([]);
+  renderAI();
+  return data.thread;
+}
+
+async function sendToNewThread(title, content) {
+  if (isBusy()) return;
+  aiRequestPending = true;
+  aiError.hidden = true;
+  aiError.textContent = "";
+  renderAI();
+
+  await consumeRunStream(
+    `/api/cards/${cardId}/ai-threads/send`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: title || "", content }),
+    },
+    {
+      onStarted: (data) => {
+        aiMessages.replaceChildren();
+        aiMessagesPinned = true;
+        if (data.user_message) {
+          aiMessages.append(messageElement(data.user_message));
+        }
+        scrollChat(true);
+      },
+    },
+  );
+}
+
+async function sendMessageText(text) {
+  const content = (text || "").trim();
+  if (isBusy() || !content) return;
+
+  aiInput.value = "";
+  if (!activeThreadId) {
+    await sendToNewThread("", content);
+    return;
+  }
+
+  aiRequestPending = true;
+  aiError.hidden = true;
+  aiError.textContent = "";
+  renderAI();
+
+  const targetThreadId = activeThreadId;
+  await consumeRunStream(
+    `/api/ai-threads/${targetThreadId}/messages`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+    },
+    {
+      threadId: targetThreadId,
+      onStarted: (data) => {
+        removeEmptyHint();
+        for (const oldBtn of aiMessages.querySelectorAll(
+          ".ai-message-actions",
+        )) {
+          const onlyRetry = [...oldBtn.querySelectorAll("button")].every(
+            (btn) =>
+              btn.textContent === "重试" || btn.textContent === "重新生成",
+          );
+          if (onlyRetry) oldBtn.remove();
+        }
+        if (data.user_message) {
+          aiMessages.append(messageElement(data.user_message));
+        }
+        scrollChat(true);
+      },
+    },
+  );
+}
+
+async function retryThread() {
+  if (isBusy() || !activeThreadId) return;
+  aiRequestPending = true;
+  aiError.hidden = true;
+  aiError.textContent = "";
+  renderAI();
+
+  const targetThreadId = activeThreadId;
+  await consumeRunStream(
+    `/api/ai-threads/${targetThreadId}/retry`,
+    { method: "POST" },
+    {
+      threadId: targetThreadId,
+      onStarted: () => {
+        const last = aiMessages.lastElementChild;
+        if (
+          last &&
+          last.classList.contains("ai-message") &&
+          last.classList.contains("assistant")
+        ) {
+          last.remove();
+        } else if (last) {
+          const actions = last.querySelector(".ai-message-actions");
+          if (actions) actions.remove();
+        }
+      },
+    },
+  );
+}
+
 async function generateAnswer() {
-  if (aiBusy) return;
+  if (isBusy()) return;
   const title = ((state.card.front_md || "").trim().split("\n")[0] || "").slice(
     0,
     40,
   );
-  aiBusy = true;
+  await sendToNewThread(title || "生成答案", "请为这道题生成一版答案。");
+}
+
+async function stopGeneration() {
+  const tid = generatingThreadId;
+  if (!tid || aiStopping) return;
+  aiStopping = true;
   renderAI();
   try {
-    await createThread(title || "生成答案");
+    await window.cm.fetchJSON(`/api/ai-threads/${tid}/stop`, {
+      method: "POST",
+    });
+    disconnectStream();
+    generatingThreadId = null;
+    await refreshCardQuietly();
+    await loadThreads(activeThreadId);
+    showToast("已停止生成");
   } catch (error) {
-    aiBusy = false;
+    showToast(error.message || "停止失败", true);
+  } finally {
+    aiStopping = false;
     renderAI();
-    showToast(error.message || "创建对话失败", true);
-    return;
   }
-  aiBusy = false;
-  await sendMessageText("请为这道题生成一版答案。");
 }
 
 async function newThread() {
-  if (aiBusy) return;
+  if (isBusy()) return;
   try {
     await createThread("");
     aiInput.focus();
@@ -479,14 +721,18 @@ async function newThread() {
 }
 
 async function deleteThread() {
-  if (aiBusy || !activeThreadId) return;
+  if (!activeThreadId || isViewingGeneratingThread() || aiRequestPending) {
+    return;
+  }
   if (!window.confirm("删除这个对话？当前答案不会受影响。")) return;
   try {
     await window.cm.fetchJSON(`/api/ai-threads/${activeThreadId}`, {
       method: "DELETE",
     });
-    aiThreads = aiThreads.filter((thread) => thread.id !== activeThreadId);
+    const deletedId = activeThreadId;
+    aiThreads = aiThreads.filter((thread) => thread.id !== deletedId);
     activeThreadId = null;
+    saveRememberedThreadId(null);
     await loadThreads();
     showToast("已删除对话");
   } catch (error) {
@@ -511,8 +757,6 @@ export function initAIChat({ getBack, setBack }) {
   aiThreadDelete.addEventListener("click", deleteThread);
   aiThreadSelect.addEventListener("change", () => {
     if (!aiThreadSelect.value) return;
-    aiError.hidden = true;
-    aiError.textContent = "";
     openThread(Number(aiThreadSelect.value));
   });
   aiComposer.addEventListener("submit", (event) => {
@@ -530,9 +774,7 @@ export function initAIChat({ getBack, setBack }) {
       aiComposer.requestSubmit();
     }
   });
-  aiStop.addEventListener("click", () => {
-    if (aiStreamController) aiStreamController.abort();
-  });
+  aiStop.addEventListener("click", stopGeneration);
   aiMessages.addEventListener("scroll", () => {
     aiMessagesPinned =
       aiMessages.scrollHeight - aiMessages.scrollTop - aiMessages.clientHeight <

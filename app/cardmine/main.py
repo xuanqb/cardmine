@@ -23,6 +23,8 @@ from .api import (
     stats_router,
 )
 from .aliases import ensure_history_backfilled
+from .ai import chat as ai_chat
+from .api.ai_chat import stop_all_runs
 from .db import connect, init_db
 from .scheduler import scheduler
 
@@ -43,6 +45,7 @@ def _configure_logging() -> None:
 async def lifespan(_: FastAPI):
     _configure_logging()
     init_db()
+    ai_chat.sweep_streaming_messages()
     with closing(connect()) as conn:
         ensure_history_backfilled(conn)
     if config.SCHEDULER_ENABLED:
@@ -50,6 +53,7 @@ async def lifespan(_: FastAPI):
     try:
         yield
     finally:
+        await stop_all_runs()
         scheduler.stop()
 
 
