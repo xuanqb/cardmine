@@ -89,7 +89,7 @@ function renderAlerts(alerts) {
           const cards = document.createElement("ul");
           cards.className = "media-card-list";
           for (const card of item.cards) {
-            const row = document.createElement("li");
+            const cardItem = document.createElement("li");
             const link = document.createElement("a");
             link.href = `/cards/${card.id}`;
             link.target = "_blank";
@@ -97,7 +97,7 @@ function renderAlerts(alerts) {
             link.textContent = card.front
               ? `#${card.id} ${card.front}`
               : `#${card.id}`;
-            row.appendChild(link);
+            cardItem.appendChild(link);
             const meta = document.createElement("span");
             meta.className = "media-card-meta";
             const parts = [];
@@ -111,9 +111,9 @@ function renderAlerts(alerts) {
             }
             if (parts.length) {
               meta.textContent = ` · ${parts.join(" · ")}`;
-              row.appendChild(meta);
+              cardItem.appendChild(meta);
             }
-            cards.appendChild(row);
+            cards.appendChild(cardItem);
           }
           entry.appendChild(cards);
           if (item.card_count > item.cards.length) {
