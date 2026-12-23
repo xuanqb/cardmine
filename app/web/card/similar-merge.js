@@ -28,11 +28,15 @@ function defaultSurvivorIsCurrent(currentCard, otherCard) {
   return true;
 }
 
-function sideLabel(isCurrent, survivorIsCurrent) {
+function peerLabel(item) {
+  return item && item.source === "search" ? "目标卡" : "相似卡";
+}
+
+function sideLabel(isCurrent, survivorIsCurrent, otherLabel = "相似卡") {
   if (isCurrent === survivorIsCurrent) {
-    return isCurrent ? "当前卡 · 保留" : "相似卡 · 保留";
+    return isCurrent ? "当前卡 · 保留" : `${otherLabel} · 保留`;
   }
-  return isCurrent ? "当前卡 · 合并后删除" : "相似卡 · 合并后删除";
+  return isCurrent ? "当前卡 · 合并后删除" : `${otherLabel} · 合并后删除`;
 }
 
 function formatModuleAndNotes(card) {
@@ -62,7 +66,13 @@ function computeBackMode(survivorIsCurrent, backChoice) {
   return survivorIsCurrent ? "source" : "survivor";
 }
 
-function buildComparePane(card, isCurrent, survivorIsCurrent, backOverride) {
+function buildComparePane(
+  card,
+  isCurrent,
+  survivorIsCurrent,
+  otherLabel,
+  backOverride,
+) {
   const pane = document.createElement("div");
   pane.className = "compare-pane";
 
@@ -70,7 +80,7 @@ function buildComparePane(card, isCurrent, survivorIsCurrent, backOverride) {
   head.className = "compare-head";
   const label = document.createElement("span");
   label.className = "compare-label";
-  label.textContent = sideLabel(isCurrent, survivorIsCurrent);
+  label.textContent = sideLabel(isCurrent, survivorIsCurrent, otherLabel);
   const meta = window.cm.statusMeta(card.status);
   head.append(label, makeBadge(meta.label, meta.className));
 
@@ -160,11 +170,21 @@ export function createSimilarDetailController(containerEl, handlers) {
     }
     if (currentPaneEl) {
       const lbl = currentPaneEl.querySelector(".compare-label");
-      if (lbl) lbl.textContent = sideLabel(true, survivorIsCurrent);
+      if (lbl)
+        lbl.textContent = sideLabel(
+          true,
+          survivorIsCurrent,
+          peerLabel(activeItem),
+        );
     }
     if (peerPaneEl) {
       const lbl = peerPaneEl.querySelector(".compare-label");
-      if (lbl) lbl.textContent = sideLabel(false, survivorIsCurrent);
+      if (lbl)
+        lbl.textContent = sideLabel(
+          false,
+          survivorIsCurrent,
+          peerLabel(activeItem),
+        );
     }
     const dirty = isEditorDirty();
     if (dirtyBoxEl) {
@@ -202,10 +222,12 @@ export function createSimilarDetailController(containerEl, handlers) {
     idSpan.textContent = `#${item.id}`;
     head.append(idSpan);
 
-    const score = document.createElement("span");
-    score.className = "candidate-score";
-    score.textContent = `相似度 ${formatPercent(item.score)}`;
-    head.append(score);
+    if (item.score !== null && item.score !== undefined) {
+      const score = document.createElement("span");
+      score.className = "candidate-score";
+      score.textContent = `相似度 ${formatPercent(item.score)}`;
+      head.append(score);
+    }
 
     if (item.front_score !== null && item.front_score !== undefined) {
       const tag = document.createElement("span");
@@ -306,6 +328,7 @@ export function createSimilarDetailController(containerEl, handlers) {
 
     mergeBusy = true;
     mergeError = "";
+    if (handlers && handlers.onBusyChange) handlers.onBusyChange();
     if (confirmBtnEl) {
       confirmBtnEl.disabled = true;
       confirmBtnEl.textContent = isEditorDirty() ? "保存并合并中…" : "合并中…";
@@ -344,6 +367,7 @@ export function createSimilarDetailController(containerEl, handlers) {
         doneRedirectUrl = nextUrl;
         mergeError = `合并已完成，但以下 Anki note 删除失败，请在 Anki 中手动删除：${errors.join("；")}`;
         render();
+        if (handlers && handlers.onBusyChange) handlers.onBusyChange();
         return;
       }
 
@@ -358,6 +382,7 @@ export function createSimilarDetailController(containerEl, handlers) {
       mergeBusy = false;
       if (confirmBtnEl) confirmBtnEl.disabled = !peerDetail || peerLoading;
       syncDynamicState();
+      if (handlers && handlers.onBusyChange) handlers.onBusyChange();
     }
   }
 
@@ -394,6 +419,7 @@ export function createSimilarDetailController(containerEl, handlers) {
       article.append(err);
     } else if (peerDetail && state.card) {
       const currentCard = state.card;
+      const otherLabel = peerLabel(activeItem);
       const grid = document.createElement("div");
       grid.className = "compare-grid";
       const currentBack = handlers ? handlers.getBack() : currentCard.back_md;
@@ -401,9 +427,15 @@ export function createSimilarDetailController(containerEl, handlers) {
         currentCard,
         true,
         survivorIsCurrent,
+        otherLabel,
         currentBack,
       );
-      peerPaneEl = buildComparePane(peerDetail, false, survivorIsCurrent);
+      peerPaneEl = buildComparePane(
+        peerDetail,
+        false,
+        survivorIsCurrent,
+        otherLabel,
+      );
       grid.append(currentPaneEl, peerPaneEl);
       article.append(grid);
 
@@ -412,7 +444,7 @@ export function createSimilarDetailController(containerEl, handlers) {
           "合并后保留",
           [
             { value: "current", label: "当前卡" },
-            { value: "similar", label: "相似卡" },
+            { value: "similar", label: otherLabel },
           ],
           survivorIsCurrent ? "current" : "similar",
           (val) => {
@@ -437,8 +469,8 @@ export function createSimilarDetailController(containerEl, handlers) {
           },
           {
             value: "similar",
-            label: "只留相似卡",
-            title: "仅保留相似卡片的背面",
+            label: `只留${otherLabel}`,
+            title: `仅保留${otherLabel}的背面`,
           },
         ],
         backChoice,
@@ -535,7 +567,7 @@ export function createSimilarDetailController(containerEl, handlers) {
       survivorIsCurrent = defaultSurvivorIsCurrent(state.card, detail);
     } catch (error) {
       if (token !== requestToken) return;
-      peerError = error.message || "加载相似卡详情失败";
+      peerError = error.message || `加载${peerLabel(activeItem)}详情失败`;
     } finally {
       if (token === requestToken) {
         peerLoading = false;

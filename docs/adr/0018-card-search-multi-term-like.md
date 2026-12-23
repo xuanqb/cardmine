@@ -19,7 +19,7 @@
 
 ## Consequences
 
-- `app/cardmine/api/cards.py` 的 `_build_card_filters` 与 `app/cardmine/review.py` 的候选过滤必须共用同一份实现，禁止出现第三份复制品；两者的语义漂移是这次改动要消灭的问题本身。
+- `app/cardmine/api/cards.py` 的 `_build_card_filters`、`app/cardmine/review.py` 的候选过滤以及 `app/cardmine/search.py` 的 `search_group_cards`（供 `GET /api/cards/{card_id}/search` 调用）必须共用 `app/cardmine/search.py` 的同一份 `split_terms` / `term_filter` 实现，禁止出现复制品；语义漂移是这次改动要消灭的问题本身。
 - 空白折叠包含全角空格 `U+3000` 与制表符；不限关键词数量，不做静默截断。
 - 大小写沿用 SQLite `LIKE` 的现状（ASCII 不敏感），不做 Unicode 归一化。
 - 关键词仍经 `_like_escape` 转义并保留 `ESCAPE '\'`，避免用户输入的 `%`、`_` 被当成通配符。

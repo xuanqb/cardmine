@@ -330,13 +330,14 @@
             <section class="info-section" id="similar-section">
               <div class="similar-entry-row">
                 <span class="similar-entry-label">
-                  <span>相似卡</span>
+                  <span>相似 / 搜索</span>
                   <span class="tree-count" id="similar-count" hidden>0</span>
                 </span>
                 <button
                   type="button"
                   class="ghost similar-open-btn"
                   id="similar-open"
+                  title="查看相似卡或按关键词搜索同组未归档卡片"
                 >
                   查看 / 合并
                 </button>
@@ -705,7 +706,46 @@
         </div>
 
         <div class="similar-modal-body">
-          <aside class="similar-modal-list-pane" aria-label="相似卡列表">
+          <aside
+            class="similar-modal-list-pane"
+            aria-label="相似卡与搜索结果列表"
+          >
+            <div class="similar-search-box">
+              <svg
+                class="similar-search-icon"
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              <input
+                type="search"
+                id="similar-search-input"
+                class="similar-search-input"
+                placeholder="搜索正面或背面（空格分词）"
+                aria-label="搜索同组未归档卡片"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button
+                type="button"
+                id="similar-search-clear"
+                class="similar-search-clear"
+                aria-label="清空搜索"
+                title="清空搜索（Esc）"
+                hidden
+              >
+                ×
+              </button>
+            </div>
             <div
               class="similar-filter-bar"
               id="similar-status-filter"

@@ -1,4 +1,5 @@
 import { createSimilarDetailController } from "./similar-merge.js";
+import { createSimilarSearchController } from "./similar-search.js";
 import { cardId, state } from "./state.js";
 
 const countEl = document.getElementById("similar-count");
@@ -11,6 +12,8 @@ const modalSubEl = document.getElementById("similar-modal-subtitle");
 const modalNoticeEl = document.getElementById("similar-modal-notice");
 const modalNoticeTextEl = document.getElementById("similar-modal-notice-text");
 const filterBarEl = document.getElementById("similar-status-filter");
+const searchInputEl = document.getElementById("similar-search-input");
+const searchClearEl = document.getElementById("similar-search-clear");
 const refreshBtn = document.getElementById("similar-refresh");
 const closeBtn = document.getElementById("similar-close");
 const listEl = document.getElementById("similar-list");
@@ -43,8 +46,10 @@ let lastThreshold = 0.65;
 let lastError = "";
 let selectedId = null;
 let renderedDetailId = null;
+let renderedMode = null;
 let requestToken = 0;
 let detailCtrl = null;
+let searchCtrl = null;
 
 function createSvgIcon(paths, size = 12) {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -80,7 +85,12 @@ function isFrontDirty() {
   return frontInputEl.value.trim() !== (state.card.front_md || "").trim();
 }
 
+function isSearchMode() {
+  return Boolean(searchCtrl && searchCtrl.isActive());
+}
+
 function getActiveEntry() {
+  if (isSearchMode()) return searchCtrl.getSnapshot().entry;
   return cache.get(activeStatus) || null;
 }
 
@@ -143,31 +153,55 @@ function updateSummary() {
     }
   }
   if (modalSubEl) {
-    const entry = getActiveEntry();
-    const isLoadingActive = loadingStatus === activeStatus && !entry;
     const scopeText = `同组${STATUS_LABELS[activeStatus] || "未归档"}`;
-    const thresholdText = `阈值 ≥ ${formatPercent(lastThreshold)}`;
-    const parts = ["相似卡"];
-    if (isLoadingActive) {
-      parts.push(`正在检索${scopeText}卡片…`);
-    } else if (lastMissingFront) {
-      parts.push("当前卡片暂无正面向量，补齐后可检索");
-    } else if (lastError) {
-      parts.push("检索失败，可点击右侧刷新重试");
-    } else if (entry?.hasMore) {
-      const itemCount = getActiveItems().length;
-      parts.push(
-        scopeText,
-        thresholdText,
-        entry.limit >= entry.maxLimit
-          ? `已显示 ${itemCount} 张（已达上限）`
-          : `已显示 ${itemCount} 张（还有更多）`,
-      );
+    const parts = [];
+    if (isSearchMode()) {
+      const snap = searchCtrl.getSnapshot();
+      parts.push("卡片搜索");
+      if (snap.isLoading) {
+        parts.push(`正在搜索${scopeText}卡片…`);
+      } else if (snap.error) {
+        parts.push("搜索失败，可点击右侧刷新重试");
+      } else if (snap.entry?.hasMore) {
+        const suffix =
+          snap.entry.limit >= snap.entry.maxLimit ? "（已达上限）" : "";
+        parts.push(
+          scopeText,
+          `已显示 ${snap.entry.items.length} / 共 ${snap.entry.total} 张${suffix}`,
+        );
+      } else if (snap.entry) {
+        parts.push(scopeText, `共 ${snap.entry.total} 张`);
+      }
     } else {
-      parts.push(scopeText, thresholdText, `共 ${getActiveItems().length} 张`);
-    }
-    if (isFrontDirty()) {
-      parts.push("正面有未保存修改，仍按已保存版本检索");
+      const entry = getActiveEntry();
+      const isLoadingActive = loadingStatus === activeStatus && !entry;
+      const thresholdText = `阈值 ≥ ${formatPercent(lastThreshold)}`;
+      parts.push("相似卡");
+      if (isLoadingActive) {
+        parts.push(`正在检索${scopeText}卡片…`);
+      } else if (lastMissingFront) {
+        parts.push("当前卡片暂无正面向量，补齐后可检索");
+      } else if (lastError) {
+        parts.push("检索失败，可点击右侧刷新重试");
+      } else if (entry?.hasMore) {
+        const itemCount = getActiveItems().length;
+        parts.push(
+          scopeText,
+          thresholdText,
+          entry.limit >= entry.maxLimit
+            ? `已显示 ${itemCount} 张（已达上限）`
+            : `已显示 ${itemCount} 张（还有更多）`,
+        );
+      } else {
+        parts.push(
+          scopeText,
+          thresholdText,
+          `共 ${getActiveItems().length} 张`,
+        );
+      }
+      if (isFrontDirty()) {
+        parts.push("正面有未保存修改，仍按已保存版本检索");
+      }
     }
     modalSubEl.textContent = parts.join(" · ");
   }
@@ -191,22 +225,29 @@ function renderLoadingList() {
 
 function renderListError(message) {
   if (!listEl) return;
+  const inSearch = isSearchMode();
   listEl.replaceChildren();
   const li = document.createElement("li");
   li.className = "similar-error";
   const msg = document.createElement("p");
   msg.className = "similar-error-msg";
-  msg.textContent = message || "查找相似卡失败";
+  msg.textContent = message || (inSearch ? "搜索卡片失败" : "查找相似卡失败");
   const retryBtn = document.createElement("button");
   retryBtn.type = "button";
   retryBtn.className = "similar-link-btn";
   retryBtn.textContent = "重试";
-  retryBtn.addEventListener("click", () => loadSimilar(activeStatus, true));
+  retryBtn.addEventListener("click", () =>
+    inSearch ? searchCtrl.retry() : loadSimilar(activeStatus, true),
+  );
   li.append(msg, retryBtn);
   listEl.append(li);
   renderedDetailId = null;
+  renderedMode = null;
   if (detailCtrl) {
-    detailCtrl.renderPlaceholder("查找相似卡失败", message || "请稍后重试");
+    detailCtrl.renderPlaceholder(
+      inSearch ? "搜索卡片失败" : "查找相似卡失败",
+      message || "请稍后重试",
+    );
   }
 }
 
@@ -215,6 +256,39 @@ function renderEmptyList() {
   listEl.replaceChildren();
   const li = document.createElement("li");
   li.className = "similar-empty";
+  if (isSearchMode()) {
+    const { query } = searchCtrl.getSnapshot();
+    const icon = createSvgIcon(
+      ["M21 21l-4.35-4.35", "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z"],
+      16,
+    );
+    const title = document.createElement("p");
+    title.className = "similar-empty-title";
+    title.textContent = activeStatus
+      ? `未找到包含「${query}」的${STATUS_LABELS[activeStatus]}同组卡片`
+      : `未找到包含「${query}」的同组卡片`;
+    li.append(icon, title);
+    if (activeStatus) {
+      const showAllBtn = document.createElement("button");
+      showAllBtn.type = "button";
+      showAllBtn.className = "similar-link-btn";
+      showAllBtn.textContent = "查看全部";
+      showAllBtn.addEventListener("click", () => switchFilter(""));
+      li.append(showAllBtn);
+    }
+    listEl.append(li);
+    renderedDetailId = null;
+    renderedMode = null;
+    if (detailCtrl) {
+      detailCtrl.renderPlaceholder(
+        "未找到匹配卡片",
+        activeStatus
+          ? `当前${STATUS_LABELS[activeStatus]}同组卡片中未命中「${query}」，可切换「全部」或调整关键词。`
+          : `同组未归档卡片中未命中「${query}」，可尝试减少或调整关键词。`,
+      );
+    }
+    return;
+  }
   if (lastMissingFront) {
     const icon = createSvgIcon(
       [
@@ -274,6 +348,7 @@ function renderEmptyList() {
   }
   listEl.append(li);
   renderedDetailId = null;
+  renderedMode = null;
   if (detailCtrl) {
     detailCtrl.renderPlaceholder(
       "暂无相似卡",
@@ -334,12 +409,18 @@ function buildScoreRow(item) {
 
 function renderFooter() {
   if (!footerEl) return;
-  const entry = getActiveEntry();
+  const inSearch = isSearchMode();
+  const snap = inSearch ? searchCtrl.getSnapshot() : null;
+  const entry = inSearch ? snap.entry : cache.get(activeStatus) || null;
+  const isBusyLoading = inSearch
+    ? snap.isLoading
+    : loadingStatus === activeStatus && !entry;
+  const activeError = inSearch ? snap.error : lastError;
   if (
     !entry ||
-    (loadingStatus === activeStatus && !entry) ||
-    lastError ||
-    lastMissingFront ||
+    isBusyLoading ||
+    activeError ||
+    (!inSearch && lastMissingFront) ||
     !entry.items.length ||
     !entry.hasMore
   ) {
@@ -356,22 +437,21 @@ function renderFooter() {
     footerEl.hidden = false;
     return;
   }
-  if (loadMoreError) {
+  const moreError = inSearch ? snap.loadMoreError : loadMoreError;
+  if (moreError) {
     const err = document.createElement("p");
     err.className = "similar-list-footer-error";
-    err.textContent = loadMoreError;
+    err.textContent = moreError;
     footerEl.append(err);
   }
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "ghost similar-load-more-btn";
-  const isBusy = loadingMoreStatus === activeStatus;
+  const isBusy = inSearch
+    ? snap.isLoadingMore
+    : loadingMoreStatus === activeStatus;
   btn.disabled = isBusy;
-  btn.textContent = isBusy
-    ? "加载中…"
-    : loadMoreError
-      ? "重试加载"
-      : "显示更多";
+  btn.textContent = isBusy ? "加载中…" : moreError ? "重试加载" : "显示更多";
   btn.addEventListener("click", handleLoadMore);
   footerEl.append(btn);
   footerEl.hidden = false;
@@ -379,19 +459,25 @@ function renderFooter() {
 
 function renderList() {
   if (!listEl) return;
-  const entry = getActiveEntry();
-  if (loadingStatus === activeStatus && !entry) {
+  const inSearch = isSearchMode();
+  const snap = inSearch ? searchCtrl.getSnapshot() : null;
+  const entry = inSearch ? snap.entry : cache.get(activeStatus) || null;
+  const isLoading = inSearch
+    ? snap.isLoading
+    : loadingStatus === activeStatus && !entry;
+  if (isLoading) {
     renderLoadingList();
     renderFooter();
     return;
   }
-  if (lastError) {
-    renderListError(lastError);
+  const activeError = inSearch ? snap.error : lastError;
+  if (activeError) {
+    renderListError(activeError);
     renderFooter();
     return;
   }
   const items = entry ? entry.items : [];
-  if (lastMissingFront || !items.length) {
+  if ((!inSearch && lastMissingFront) || !items.length) {
     renderEmptyList();
     renderFooter();
     return;
@@ -400,10 +486,13 @@ function renderList() {
   listEl.replaceChildren();
   for (const item of items) {
     const hasFront =
-      item.front_score !== null && item.front_score !== undefined;
-    const hasBack = item.back_score !== null && item.back_score !== undefined;
+      !inSearch && item.front_score !== null && item.front_score !== undefined;
+    const hasBack =
+      !inSearch && item.back_score !== null && item.back_score !== undefined;
     const li = document.createElement("li");
-    li.className = `similar-list-item ${hasBack && hasFront ? "is-both" : hasBack ? "is-back" : "is-front"}`;
+    li.className = inSearch
+      ? "similar-list-item is-search"
+      : `similar-list-item ${hasBack && hasFront ? "is-both" : hasBack ? "is-back" : "is-front"}`;
     li.dataset.cardId = String(item.id);
     if (item.id === selectedId) li.classList.add("is-active");
 
@@ -418,22 +507,27 @@ function renderList() {
     front.textContent = item.front_md;
     btn.append(front, buildScoreRow(item));
 
-    const scoreRatio = Math.max(0, Math.min(1, Number(item.score || 0)));
-    const bar = document.createElement("div");
-    bar.className = "similar-bar";
-    bar.setAttribute("aria-hidden", "true");
-    const fill = document.createElement("div");
-    fill.className = `similar-bar-fill ${hasBack ? "is-back" : "is-front"}`;
-    fill.style.width = `${Math.round(scoreRatio * 100)}%`;
-    bar.append(fill);
-    btn.append(bar);
+    if (!inSearch) {
+      const scoreRatio = Math.max(0, Math.min(1, Number(item.score || 0)));
+      const bar = document.createElement("div");
+      bar.className = "similar-bar";
+      bar.setAttribute("aria-hidden", "true");
+      const fill = document.createElement("div");
+      fill.className = `similar-bar-fill ${hasBack ? "is-back" : "is-front"}`;
+      fill.style.width = `${Math.round(scoreRatio * 100)}%`;
+      bar.append(fill);
+      btn.append(bar);
+    }
 
     btn.addEventListener("click", () => {
       if (isInteractionLocked()) return;
       selectedId = item.id;
       renderedDetailId = item.id;
+      renderedMode = inSearch ? "search" : "similar";
       syncActiveClass();
-      if (detailCtrl) detailCtrl.selectItem(item);
+      if (detailCtrl) {
+        detailCtrl.selectItem(inSearch ? { ...item, source: "search" } : item);
+      }
     });
     li.append(btn);
     listEl.append(li);
@@ -442,14 +536,18 @@ function renderList() {
 }
 
 function applySelectionAndRender(items) {
+  const mode = isSearchMode() ? "search" : "similar";
   const keep = items.find((item) => item.id === selectedId) || null;
   const next = keep || items[0] || null;
   selectedId = next ? next.id : null;
   renderList();
   if (!next || !detailCtrl) return;
-  if (renderedDetailId !== next.id) {
+  if (renderedDetailId !== next.id || renderedMode !== mode) {
     renderedDetailId = next.id;
-    detailCtrl.selectItem(next);
+    renderedMode = mode;
+    detailCtrl.selectItem(
+      mode === "search" ? { ...next, source: "search" } : next,
+    );
   }
 }
 
@@ -493,6 +591,10 @@ async function fetchStatus(
 
 async function handleLoadMore() {
   if (isInteractionLocked()) return;
+  if (isSearchMode()) {
+    await searchCtrl.loadMore();
+    return;
+  }
   const status = activeStatus;
   const entry = cache.get(status);
   if (
@@ -516,17 +618,21 @@ async function handleLoadMore() {
       updateUI: status === activeStatus,
     });
     if (token !== requestToken) return;
-    if (isSimilarModalOpen() && status === activeStatus) {
+    if (isSimilarModalOpen() && !isSearchMode() && status === activeStatus) {
       renderList();
     }
   } catch (error) {
     if (token !== requestToken) return;
     loadMoreError = error.message || "加载更多失败";
-    if (isSimilarModalOpen() && status === activeStatus) renderFooter();
+    if (isSimilarModalOpen() && !isSearchMode() && status === activeStatus) {
+      renderFooter();
+    }
   } finally {
     if (token === requestToken) {
       loadingMoreStatus = null;
-      if (isSimilarModalOpen() && status === activeStatus) renderFooter();
+      if (isSimilarModalOpen() && !isSearchMode() && status === activeStatus) {
+        renderFooter();
+      }
       updateSummary();
     }
   }
@@ -539,7 +645,9 @@ async function loadSimilar(status = activeStatus, force = false) {
     lastThreshold = cached.threshold;
     lastIndex = cached.index;
     lastMissingFront = cached.missingFront;
-    if (isSimilarModalOpen()) applySelectionAndRender(cached.items);
+    if (isSimilarModalOpen() && !isSearchMode()) {
+      applySelectionAndRender(cached.items);
+    }
     updateSummary();
     return;
   }
@@ -551,20 +659,24 @@ async function loadSimilar(status = activeStatus, force = false) {
   lastError = "";
   if (refreshBtn) refreshBtn.disabled = true;
   updateSummary();
-  if (isSimilarModalOpen() && status === activeStatus) renderLoadingList();
+  if (isSimilarModalOpen() && !isSearchMode() && status === activeStatus) {
+    renderLoadingList();
+  }
   try {
     const entry = await fetchStatus(status, {
       force,
       updateUI: status === activeStatus,
     });
     if (token !== requestToken) return;
-    if (isSimilarModalOpen() && status === activeStatus) {
+    if (isSimilarModalOpen() && !isSearchMode() && status === activeStatus) {
       applySelectionAndRender(entry.items);
     }
   } catch (error) {
     if (token !== requestToken) return;
     lastError = error.message || "查找相似卡失败";
-    if (isSimilarModalOpen() && status === activeStatus) renderList();
+    if (isSimilarModalOpen() && !isSearchMode() && status === activeStatus) {
+      renderList();
+    }
   } finally {
     if (token === requestToken) {
       loadingStatus = null;
@@ -578,15 +690,17 @@ function switchFilter(nextStatus) {
   if (isInteractionLocked()) return;
   if (nextStatus === activeStatus) return;
   activeStatus = nextStatus;
+  syncFilterButtons();
+  if (searchCtrl && searchCtrl.switchStatus()) return;
   loadingMoreStatus = null;
   loadMoreError = "";
   lastError = "";
-  syncFilterButtons();
   loadSimilar(activeStatus, false);
 }
 
 function handleRefresh() {
   if (isInteractionLocked()) return;
+  if (searchCtrl && searchCtrl.refresh()) return;
   cache.clear();
   loadingMoreStatus = null;
   loadMoreError = "";
@@ -606,6 +720,7 @@ function openModal() {
   document.body.classList.add("modal-open");
   syncFilterButtons();
   updateSummary();
+  if (searchCtrl && searchCtrl.open()) return;
   const entry = getActiveEntry();
   if (!entry) {
     loadSimilar(activeStatus, false);
@@ -628,7 +743,36 @@ function closeModal() {
 
 export function initSimilarPanel(handlers) {
   if (!detailEl || !modalEl) return;
-  detailCtrl = createSimilarDetailController(detailEl, handlers);
+  detailCtrl = createSimilarDetailController(detailEl, {
+    ...handlers,
+    onBusyChange: () => searchCtrl && searchCtrl.syncControls(),
+  });
+  searchCtrl = createSimilarSearchController({
+    inputEl: searchInputEl,
+    clearEl: searchClearEl,
+    getActiveStatus: () => activeStatus,
+    isLocked: isInteractionLocked,
+    isModalOpen: isSimilarModalOpen,
+    loadMoreStep: LOAD_MORE_STEP,
+    onStateChange: (shouldRenderList = false) => {
+      if (refreshBtn) {
+        refreshBtn.disabled = isSearchMode()
+          ? searchCtrl.getSnapshot().busy
+          : loadingStatus !== null;
+      }
+      if (shouldRenderList && isSimilarModalOpen()) renderList();
+      else if (isSimilarModalOpen()) renderFooter();
+      updateSummary();
+    },
+    onResults: (items) => {
+      if (isSimilarModalOpen()) applySelectionAndRender(items);
+    },
+    onModeExit: () => {
+      if (refreshBtn) refreshBtn.disabled = loadingStatus !== null;
+      loadSimilar(activeStatus, false);
+    },
+  });
+  searchCtrl.bind();
   if (openBtn) openBtn.addEventListener("click", openModal);
   if (closeBtn) closeBtn.addEventListener("click", closeModal);
   if (refreshBtn) refreshBtn.addEventListener("click", handleRefresh);

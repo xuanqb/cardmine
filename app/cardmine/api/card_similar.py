@@ -4,7 +4,7 @@ from contextlib import closing
 
 from fastapi import APIRouter, HTTPException, Query
 
-from .. import similar
+from .. import search, similar
 from ..db import connect
 from .settings import load_settings
 
@@ -24,6 +24,19 @@ def get_similar_cards(
             card_id, settings, threshold=threshold, limit=limit, status=status
         )
     except similar.SimilarError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+
+@router.get("/cards/{card_id}/search")
+def search_cards_for_detail(
+    card_id: int,
+    q: str = Query(""),
+    limit: int = Query(search.DEFAULT_SEARCH_LIMIT, ge=1, le=search.MAX_SEARCH_LIMIT),
+    status: str | None = Query(None),
+) -> dict:
+    try:
+        return search.search_group_cards(card_id, q, limit=limit, status=status)
+    except search.SearchError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
 
