@@ -11,9 +11,12 @@
 
 - `post` 增加 `ai_error`、`ai_attempts`、`ai_last_attempt_at`；每次切题失败写入异常摘要（截断 500 字）、累加次数、记录时间。
 - 同一篇最多自动尝试 3 次，达到上限后状态改为 `abandoned`，不再进入自动重试；手动重切会把次数清零，重新拥有 3 次机会。
+- 确定性超限错误（`ChunkLimitError`，正文长度或切分块数超过安全上限）属于重试不可能成功的内容问题：首次失败即直接置为 `abandoned`，并如实记录实际尝试次数（不伪造 3 次失败），不再浪费后续自动重试额度。
 - 「未配置 AI」属于配置问题，不是内容问题：只记录原因、保持原状态、不累加失败次数，避免把好面经耗成放弃。
+- 新增 `ignored`（忽略面经）状态：仅可由 `failed` / `abandoned` 人工切换（`POST /api/posts/{id}/ignore`），保留 `post` 记录、原文与失败元数据，不再参与自动重试与首页告警，同时继续被 `_post_seen` 拦截避免 RSS 重复抓回。支持从列表按状态筛选找回，可在详情页「重新切题」或「取消忽略」（`POST /api/posts/{id}/unignore`，退回 `abandoned` 而不恢复自动重试）。
+- 物理删除仅对 `manual://` 来源的手动导入面经开放（复用 `DELETE /api/imports/posts/{id}`，由 `GET /api/posts/{id}` 新增的 `is_manual` 字段控制入口）；RSS 面经不提供物理删除，避免仍在源内的条目下次抓取时重新入库并再次失败。
 - 抓取入库时按「同 feed + 同 URL」去重，guid 变化不再产生重复面经；历史上从未产出提及的重复条目在迁移里直接标记 `abandoned` 并写明原因。
-- 面经详情页展示失败原因与次数，并提供「重新切题」按钮（`POST /api/posts/{id}/retry-extract`，与抓取共用运行锁）。
+- 面经详情页展示失败原因与次数，并提供「重新切题」按钮（`POST /api/posts/{id}/retry-extract`，与抓取共用运行锁），以及对应的「忽略」/「取消忽略」按钮（手动面经另提供「删除」）。
 - 结构化调用（切题、去重复核）带 `response_format`，并发送 `chat_template_kwargs: {"enable_thinking": false}` 关闭推理模型的思考。网关上的 `deepseek-v4-flash` 是推理模型，思考内容会写入 `reasoning_content` 并占满输出预算，导致 `content` 为空、`finish_reason=length`；实测关闭思考后同一篇面经可正常返回 JSON。供应商不认这个字段时自动去掉并记住。
 - （2026-12-07 补充，见 [0014-chunked-extraction-and-unit-checkpoint.md](./0014-chunked-extraction-and-unit-checkpoint.md)）：引入块级断点暂存（`extract_chunk`）后，自动重试与手动重切会跳过已完成的分块，但整篇原子提交 `mention` 与达到 `3` 次上限置 `abandoned` 的外部语义保持不变；`finish_reason=length` 且 `content` 为空时直接报错，不再做 `response_format` 降级重试。
 - 首页告警拆成两条：仍在自动重试的失败、已放弃需手动处理的。
@@ -21,6 +24,8 @@
 ## 后果
 
 - 失败从"只能看到条数"变成"能看到原因、次数和最后尝试时间"，判断修提示词还是修内容有了依据。
-- `abandoned` 的帖子仍然可以被搜索、被重新切题，也仍然保留原文；它只是不再被自动重试。
+- `abandoned` 的帖子仍然可以被搜索、被重新切题、被转为 `ignored`，也仍然保留原文；确定性超限不再白白触发 3 次自动重试。
+- `ignored` 的帖子退出首页告警和自动重试，但不会因为删行而在下次 RSS 抓取时死灰复燃；无需新增黑名单或墓碑表。
+- RSS 面经无法在 UI 上物理删除；只有 `manual://` 手动导入面经可以连同独占草稿卡一并删除。
 - 手动重切是同步执行，运行期间抓取与导入会因运行锁返回 409；这一取舍换来不需要引入任务队列。
 - 重复 URL 去重只作用于同一 feed，不改变跨来源的重复面经入库行为；跨来源同题仍由卡片的重复检测处理。

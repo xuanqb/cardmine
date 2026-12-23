@@ -122,13 +122,15 @@ def _ai_client(settings: dict) -> AIClient:
     return _build_chat_client(settings)
 
 
-def _mark_ai_failure(conn, post_id: int, message: str) -> None:
-    """记录切题失败：写原因、累加次数，达到上限后标记 abandoned 不再自动重试。"""
+def _mark_ai_failure(
+    conn, post_id: int, message: str, *, abandon: bool = False
+) -> None:
+    """记录切题失败：写原因、累加次数，确定性超限或达上限后标记 abandoned。"""
     row = conn.execute(
         "SELECT ai_attempts FROM post WHERE id = ?", (post_id,)
     ).fetchone()
     attempts = int(row["ai_attempts"] or 0) + 1 if row is not None else 1
-    status = "abandoned" if attempts >= MAX_AI_ATTEMPTS else "failed"
+    status = "abandoned" if abandon or attempts >= MAX_AI_ATTEMPTS else "failed"
     conn.execute(
         "UPDATE post SET ai_status = ?, ai_attempts = ?, ai_error = ?, "
         " ai_last_attempt_at = ? WHERE id = ?",
@@ -343,7 +345,9 @@ def _process_post(
             progress,
         )
     except AIError as exc:
-        _mark_ai_failure(conn, post_id, str(exc))
+        _mark_ai_failure(
+            conn, post_id, str(exc), abandon=isinstance(exc, ChunkLimitError)
+        )
         conn.commit()
         report.ai_failed += 1
         report.errors.append(f"面经 {post_id}: {exc}")

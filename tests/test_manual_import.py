@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / "app"))
 
 from cardmine import config, db  # noqa: E402
 from cardmine.ai import AIError  # noqa: E402
+from cardmine.collect.chunk import ChunkLimitError  # noqa: E402
 from cardmine.collect.service import (  # noqa: E402
     FetchReport,
     _post_seen,
@@ -357,6 +358,96 @@ class ManualImportTest(unittest.TestCase):
             self.assertNotIn("topic", item)
             self.assertNotIn("subtype", item)
             self.assertNotIn("section", item)
+
+    def test_chunk_limit_error_abandons_on_first_attempt(self):
+        with mock.patch(
+            "cardmine.collect.service.build_extract_chunks",
+            side_effect=ChunkLimitError("切分块数超过 50 块上限（当前 66 块）"),
+        ):
+            result = run_manual_post(AI_SETTINGS, None, "text", self.group_id)
+        self.assertEqual(result["ai_failed"], 1)
+        with closing(db.connect()) as conn:
+            row = conn.execute(
+                "SELECT ai_status, ai_error, ai_attempts FROM post WHERE id = ?",
+                (result["post_id"],),
+            ).fetchone()
+        self.assertEqual(row["ai_status"], "abandoned")
+        self.assertEqual(row["ai_attempts"], 1)
+        self.assertIn("66 块", row["ai_error"])
+
+    def test_ignore_and_unignore_post_lifecycle(self):
+        from fastapi import HTTPException
+
+        from cardmine.api.collect import (
+            get_post,
+            ignore_post,
+            list_posts,
+            unignore_post,
+        )
+        from cardmine.api.stats import dashboard
+
+        manual = self.run_import("手动篇", "原文", [mention("手动问题")])
+        self.assertTrue(get_post(manual["post_id"])["is_manual"])
+
+        with closing(db.connect()) as conn, conn:
+            feed_id = conn.execute(
+                "INSERT INTO feed(url, name, enabled, interval_minutes, group_id) "
+                "VALUES('https://example.com/rss', 'RSS', 1, 60, ?)",
+                (self.group_id,),
+            ).lastrowid
+            rss_id = conn.execute(
+                "INSERT INTO post(guid, feed_id, title, url, fetched_at, "
+                "ai_status, ai_error, ai_attempts, ai_last_attempt_at) "
+                "VALUES('rss-1', ?, '超长合集', 'https://example.com/241', ?, "
+                "'abandoned', '切分块数超过 50 块上限（当前 66 块）', 1, ?)",
+                (
+                    feed_id,
+                    "2026-12-23T00:00:00+00:00",
+                    "2026-12-23T00:01:00+00:00",
+                ),
+            ).lastrowid
+
+        self.assertFalse(get_post(rss_id)["is_manual"])
+        self.assertEqual(dashboard()["ai"]["abandoned_posts"], 1)
+
+        with self.assertRaises(HTTPException) as ctx:
+            ignore_post(manual["post_id"])
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("仅切题失败或已放弃", ctx.exception.detail)
+
+        with self.assertRaises(HTTPException) as ctx:
+            unignore_post(rss_id)
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("仅已忽略", ctx.exception.detail)
+
+        ignored = ignore_post(rss_id)
+        self.assertEqual(ignored, {"post_id": rss_id, "ai_status": "ignored"})
+        detail = get_post(rss_id)
+        self.assertEqual(detail["ai_status"], "ignored")
+        self.assertEqual(detail["ai_attempts"], 1)
+        self.assertIn("66 块", detail["ai_error"])
+        self.assertEqual(dashboard()["ai"]["abandoned_posts"], 0)
+        self.assertEqual(dashboard()["ai"]["failed_posts"], 0)
+        self.assertEqual([item["id"] for item in list_posts(ai_status="ignored")["items"]], [rss_id])
+
+        with closing(db.connect()) as conn:
+            self.assertTrue(
+                _post_seen(
+                    conn,
+                    "https://example.com/rss",
+                    mock.Mock(guid="rss-new", link="https://example.com/241"),
+                )
+            )
+
+        restored = unignore_post(rss_id)
+        self.assertEqual(restored, {"post_id": rss_id, "ai_status": "abandoned"})
+        self.assertEqual(dashboard()["ai"]["abandoned_posts"], 1)
+        self.assertEqual(get_post(rss_id)["ai_attempts"], 1)
+
+        with self.assertRaises(HTTPException) as ctx:
+            ignore_post(999999)
+        self.assertEqual(ctx.exception.status_code, 404)
+        self.assertIn("不存在", ctx.exception.detail)
 
 
 if __name__ == "__main__":

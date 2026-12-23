@@ -23,6 +23,7 @@ const AI_STATUS = {
   pending: { label: "待处理", className: "draft" },
   failed: { label: "失败", className: "archived" },
   abandoned: { label: "已放弃", className: "archived" },
+  ignored: { label: "已忽略", className: "archived" },
 };
 
 function showToast(message, isError = false) {

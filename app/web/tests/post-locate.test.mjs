@@ -27,7 +27,7 @@ function buildPost(cleanMd, mentions) {
   };
 }
 
-async function mount(post, query = "") {
+async function mount(post, query = "", options = {}) {
   const dom = new JSDOM(
     `<!doctype html><html><body>
       <div id="toast" hidden></div>
@@ -44,18 +44,24 @@ async function mount(post, query = "") {
   );
   const { window } = dom;
   const scrolled = [];
-  window.Element.prototype.scrollIntoView = function scrollIntoView(options) {
-    scrolled.push({ element: this, options });
+  const calls = [];
+  window.Element.prototype.scrollIntoView = function scrollIntoView(opts) {
+    scrolled.push({ element: this, options: opts });
   };
   window.matchMedia = () => ({ matches: true });
+  window.confirm = options.confirm || (() => false);
   window.cm = {
-    fetchJSON: async () => post,
+    fetchJSON: async (url, init) => {
+      calls.push({ url, method: init?.method || "GET" });
+      if (options.fetchJSON) return options.fetchJSON(url, init);
+      return post;
+    },
     formatTime: () => "刚刚",
   };
   window.eval(markdownSource);
   window.eval(postSource);
   await new Promise((resolve) => setTimeout(resolve, 60));
-  return { window, scrolled };
+  return { window, scrolled, calls };
 }
 
 function segmentByText(window, text) {
@@ -150,4 +156,76 @@ test("同一句话拆出的多张卡共用原文段落且都能定位原文", as
     );
   }
   assert.ok(scrolled.some((item) => item.element === segment));
+});
+
+test("abandoned RSS 面经提供忽略按钮且不显示删除按钮", async () => {
+  const post = {
+    ...buildPost("原文内容", []),
+    ai_status: "abandoned",
+    ai_attempts: 1,
+    ai_error: "切分块数超过 50 块上限（当前 66 块）",
+    is_manual: false,
+  };
+  const { window, calls } = await mount(post, "", {
+    fetchJSON: async (url) => {
+      if (url.endsWith("/ignore")) return { post_id: 1, ai_status: "ignored" };
+      if (url.endsWith("/unignore")) {
+        return { post_id: 1, ai_status: "abandoned" };
+      }
+      return post;
+    },
+  });
+
+  assert.ok(window.document.getElementById("ai-retry"));
+  assert.ok(window.document.getElementById("ai-ignore"));
+  assert.equal(window.document.getElementById("ai-delete"), null);
+  assert.match(
+    window.document.querySelector(".ai-notice-title").textContent,
+    /已失败 1 次/,
+  );
+
+  window.document.getElementById("ai-ignore").click();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.ok(
+    calls.some((c) => c.url === "/api/posts/1/ignore" && c.method === "POST"),
+  );
+  assert.ok(
+    window.document.getElementById("ai-notice").classList.contains("ignored"),
+  );
+  assert.match(
+    window.document.querySelector(".ai-notice-title").textContent,
+    /曾失败 1 次/,
+  );
+  assert.ok(window.document.getElementById("ai-unignore"));
+
+  window.document.getElementById("ai-unignore").click();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.ok(
+    calls.some((c) => c.url === "/api/posts/1/unignore" && c.method === "POST"),
+  );
+  assert.ok(
+    !window.document.getElementById("ai-notice").classList.contains("ignored"),
+  );
+});
+
+test("手动导入面经显示删除按钮且取消确认不发请求", async () => {
+  const post = {
+    ...buildPost("原文内容", []),
+    ai_status: "abandoned",
+    ai_attempts: 1,
+    ai_error: "失败原因",
+    is_manual: true,
+  };
+  const { window, calls } = await mount(post, "", {
+    confirm: () => false,
+  });
+
+  const delBtn = window.document.getElementById("ai-delete");
+  assert.ok(delBtn);
+  delBtn.click();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(
+    calls.filter((c) => c.method === "DELETE").length,
+    0,
+  );
 });

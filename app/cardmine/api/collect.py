@@ -269,7 +269,7 @@ def get_post(post_id: int) -> dict:
     with closing(connect()) as conn:
         post = conn.execute(
             """
-            SELECT p.*, f.name AS feed_name
+            SELECT p.*, f.name AS feed_name, f.url AS feed_url
             FROM post p JOIN feed f ON f.id = p.feed_id
             WHERE p.id = ?
             """,
@@ -299,6 +299,7 @@ def get_post(post_id: int) -> dict:
         "author": post["author"],
         "url": post["url"],
         "feed_name": post["feed_name"],
+        "is_manual": (post["feed_url"] or "").startswith("manual://"),
         "fetched_at": post["fetched_at"],
         "ai_status": post["ai_status"],
         "ai_error": post["ai_error"],
@@ -317,3 +318,43 @@ def retry_extract(post_id: int) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/posts/{post_id}/ignore")
+def ignore_post(post_id: int) -> dict:
+    with closing(connect()) as conn, conn:
+        row = conn.execute(
+            "SELECT ai_status FROM post WHERE id = ?", (post_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="面经不存在")
+        if row["ai_status"] not in ("failed", "abandoned"):
+            raise HTTPException(
+                status_code=409,
+                detail="仅切题失败或已放弃的面经可以忽略",
+            )
+        conn.execute(
+            "UPDATE post SET ai_status = 'ignored' WHERE id = ?",
+            (post_id,),
+        )
+    return {"post_id": post_id, "ai_status": "ignored"}
+
+
+@router.post("/posts/{post_id}/unignore")
+def unignore_post(post_id: int) -> dict:
+    with closing(connect()) as conn, conn:
+        row = conn.execute(
+            "SELECT ai_status FROM post WHERE id = ?", (post_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="面经不存在")
+        if row["ai_status"] != "ignored":
+            raise HTTPException(
+                status_code=409,
+                detail="仅已忽略的面经可以取消忽略",
+            )
+        conn.execute(
+            "UPDATE post SET ai_status = 'abandoned' WHERE id = ?",
+            (post_id,),
+        )
+    return {"post_id": post_id, "ai_status": "abandoned"}

@@ -8,6 +8,7 @@ const cleanBody = document.getElementById("clean-body");
 const AI_NOTICE = {
   failed: "切题失败，仍在自动重试",
   abandoned: "已放弃自动切题",
+  ignored: "已忽略，不参与自动切题和告警",
 };
 
 let toastTimer = null;
@@ -436,33 +437,114 @@ function renderAiNotice(post) {
   if (old) old.remove();
   const label = AI_NOTICE[post.ai_status];
   if (!label) return;
+  const isIgnored = post.ai_status === "ignored";
   const box = document.createElement("div");
   box.id = "ai-notice";
-  box.className = "ai-notice";
+  box.className = isIgnored ? "ai-notice ignored" : "ai-notice";
   const title = document.createElement("p");
   title.className = "ai-notice-title";
-  title.textContent = [
-    label,
-    post.ai_attempts ? `已失败 ${post.ai_attempts} 次` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const attemptLabel = post.ai_attempts
+    ? `${isIgnored ? "曾失败" : "已失败"} ${post.ai_attempts} 次`
+    : "";
+  title.textContent = [label, attemptLabel].filter(Boolean).join(" · ");
   const detail = document.createElement("p");
   detail.className = "ai-notice-detail";
   detail.textContent = post.ai_error || "暂无错误信息";
-  const button = document.createElement("button");
-  button.type = "button";
-  button.id = "ai-retry";
-  button.textContent = "重新切题";
-  button.addEventListener("click", retryExtract);
-  box.append(title, detail, button);
+
+  const actions = document.createElement("div");
+  actions.className = "ai-notice-actions";
+
+  const retryButton = document.createElement("button");
+  retryButton.type = "button";
+  retryButton.id = "ai-retry";
+  retryButton.textContent = "重新切题";
+  retryButton.addEventListener("click", retryExtract);
+  actions.append(retryButton);
+
+  if (isIgnored) {
+    const unignoreButton = document.createElement("button");
+    unignoreButton.type = "button";
+    unignoreButton.id = "ai-unignore";
+    unignoreButton.className = "ghost";
+    unignoreButton.textContent = "取消忽略";
+    unignoreButton.addEventListener("click", () => toggleIgnore(post, false));
+    actions.append(unignoreButton);
+  } else {
+    const ignoreButton = document.createElement("button");
+    ignoreButton.type = "button";
+    ignoreButton.id = "ai-ignore";
+    ignoreButton.className = "ghost";
+    ignoreButton.textContent = "忽略";
+    ignoreButton.addEventListener("click", () => toggleIgnore(post, true));
+    actions.append(ignoreButton);
+  }
+
+  if (post.is_manual) {
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.id = "ai-delete";
+    deleteButton.className = "ghost danger";
+    deleteButton.textContent = "删除";
+    deleteButton.addEventListener("click", deleteManualPost);
+    actions.append(deleteButton);
+  }
+
+  box.append(title, detail, actions);
   document.getElementById("post-meta").after(box);
+}
+
+function setAiNoticeBusy(disabled) {
+  const box = document.getElementById("ai-notice");
+  if (!box) return;
+  for (const btn of box.querySelectorAll("button")) {
+    btn.disabled = disabled;
+  }
+}
+
+async function toggleIgnore(post, ignore) {
+  setAiNoticeBusy(true);
+  try {
+    const action = ignore ? "ignore" : "unignore";
+    const result = await fetchJSON(`/api/posts/${postId}/${action}`, {
+      method: "POST",
+    });
+    showToast(ignore ? "已忽略该面经" : "已取消忽略，恢复为已放弃状态");
+    renderAiNotice({ ...post, ai_status: result.ai_status });
+  } catch (error) {
+    showToast(error.message || (ignore ? "忽略失败" : "取消忽略失败"), true);
+    setAiNoticeBusy(false);
+  }
+}
+
+async function deleteManualPost() {
+  if (
+    !window.confirm(
+      "删除这篇手动导入的面经？其独占的未作答草稿卡片也会一并删除。",
+    )
+  ) {
+    return;
+  }
+  setAiNoticeBusy(true);
+  try {
+    const result = await fetchJSON(`/api/imports/posts/${postId}`, {
+      method: "DELETE",
+    });
+    showToast(
+      result.removed_cards
+        ? `已删除面经及 ${result.removed_cards} 张独占草稿卡`
+        : "已删除面经",
+    );
+    window.location.href = "/posts";
+  } catch (error) {
+    showToast(error.message || "删除失败", true);
+    setAiNoticeBusy(false);
+  }
 }
 
 async function retryExtract() {
   const button = document.getElementById("ai-retry");
   if (!button) return;
-  button.disabled = true;
+  setAiNoticeBusy(true);
   button.textContent = "切题中…";
   try {
     const result = await fetchJSON(`/api/posts/${postId}/retry-extract`, {
@@ -477,7 +559,7 @@ async function retryExtract() {
     window.location.reload();
   } catch (error) {
     showToast(error.message || "重新切题失败", true);
-    button.disabled = false;
+    setAiNoticeBusy(false);
     button.textContent = "重新切题";
   }
 }

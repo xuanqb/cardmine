@@ -3197,6 +3197,21 @@ button.mention-locate {
   word-break: break-word;
 }
 
+.ai-notice.ignored {
+  border-color: var(--border);
+  background: var(--surface-alt, #f8fafc);
+}
+
+.ai-notice.ignored .ai-notice-title {
+  color: var(--text-muted);
+}
+
+.ai-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .clean-panel .markdown-body {
   margin-top: 8px;
 }
