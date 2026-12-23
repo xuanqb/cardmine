@@ -16,6 +16,18 @@ function makeBadge(label, className) {
   return el;
 }
 
+function defaultSurvivorIsCurrent(currentCard, otherCard) {
+  if (
+    currentCard &&
+    otherCard &&
+    currentCard.status === "draft" &&
+    otherCard.status === "ready"
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function sideLabel(isCurrent, survivorIsCurrent) {
   if (isCurrent === survivorIsCurrent) {
     return isCurrent ? "当前卡 · 保留" : "相似卡 · 保留";
@@ -520,6 +532,7 @@ export function createSimilarDetailController(containerEl, handlers) {
       const detail = await window.cm.fetchJSON(`/api/cards/${item.id}`);
       if (token !== requestToken) return;
       peerDetail = detail;
+      survivorIsCurrent = defaultSurvivorIsCurrent(state.card, detail);
     } catch (error) {
       if (token !== requestToken) return;
       peerError = error.message || "加载相似卡详情失败";
