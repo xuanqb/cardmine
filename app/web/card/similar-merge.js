@@ -5,14 +5,6 @@ function formatPercent(value) {
   return `${(Number(value || 0) * 100).toFixed(1)}%`;
 }
 
-function formatSnippetPreview(text) {
-  return String(text || "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .replace(/^#{1,6}\s+/gm, "")
-    .trim();
-}
-
 function cardNoteLinks(card) {
   return ((card && card.anki_links) || []).filter((link) => link.anki_note_id);
 }
@@ -113,7 +105,6 @@ export function createSimilarDetailController(containerEl, handlers) {
   let mergeError = "";
   let doneRedirectUrl = null;
 
-  let applyBtnEl = null;
   let dirtyBoxEl = null;
   let backModeRowEl = null;
   let confirmBtnEl = null;
@@ -150,9 +141,6 @@ export function createSimilarDetailController(containerEl, handlers) {
   }
 
   function syncDynamicState() {
-    if (applyBtnEl) {
-      applyBtnEl.textContent = hasBackContent() ? "追加到背面" : "填入背面";
-    }
     if (backModeRowEl) {
       const showBackMode = bothBacksNonEmpty();
       backModeRowEl.hidden = !showBackMode;
@@ -174,16 +162,6 @@ export function createSimilarDetailController(containerEl, handlers) {
       confirmBtnEl.textContent = dirty ? "先保存并合并" : "确认合并";
       confirmBtnEl.disabled = !peerDetail || peerLoading;
     }
-  }
-
-  function applySnippet(text) {
-    if (!handlers || !text) return;
-    const current = handlers.getBack().trim();
-    const next = current ? `${current}\n\n---\n\n${text}` : text;
-    handlers.setBack(next);
-    if (handlers.updateDirty) handlers.updateDirty();
-    render();
-    showToast(current ? "已追加到背面，记得保存" : "已填入背面，记得保存");
   }
 
   function renderPlaceholder(title, hint = "") {
@@ -236,33 +214,6 @@ export function createSimilarDetailController(containerEl, handlers) {
       head.append(draft);
     }
     return head;
-  }
-
-  function buildSnippetCallout(item) {
-    const box = document.createElement("div");
-    box.className = "candidate-reason similar-snippet-callout";
-
-    const top = document.createElement("div");
-    top.className = "similar-snippet-head";
-    const label = document.createElement("span");
-    label.className = "similar-snippet-label";
-    label.textContent = item.matched_heading
-      ? `命中背面片段 · # ${item.matched_heading}`
-      : "命中背面片段";
-
-    applyBtnEl = document.createElement("button");
-    applyBtnEl.type = "button";
-    applyBtnEl.className = "ghost similar-apply-btn";
-    applyBtnEl.textContent = hasBackContent() ? "追加到背面" : "填入背面";
-    applyBtnEl.addEventListener("click", () => applySnippet(item.matched_text));
-    top.append(label, applyBtnEl);
-
-    const body = document.createElement("p");
-    body.className = "similar-snippet-body";
-    body.textContent = formatSnippetPreview(item.matched_text);
-
-    box.append(top, body);
-    return box;
   }
 
   function buildSegmentedRow(labelText, options, selectedValue, onPick) {
@@ -399,7 +350,6 @@ export function createSimilarDetailController(containerEl, handlers) {
   }
 
   function render() {
-    applyBtnEl = null;
     dirtyBoxEl = null;
     backModeRowEl = null;
     confirmBtnEl = null;
@@ -409,7 +359,7 @@ export function createSimilarDetailController(containerEl, handlers) {
     if (!activeItem) {
       renderPlaceholder(
         "选择左侧相似卡查看详情",
-        "可摘录命中片段，或直接与当前卡片对比合并",
+        "查看完整正反面对比，或直接与当前卡片合并",
       );
       return;
     }
@@ -419,10 +369,6 @@ export function createSimilarDetailController(containerEl, handlers) {
     article.className = "candidate similar-candidate";
 
     article.append(buildHead(activeItem));
-
-    if (activeItem.matched_text) {
-      article.append(buildSnippetCallout(activeItem));
-    }
 
     if (peerLoading) {
       const p = document.createElement("p");

@@ -14,7 +14,6 @@ import {
   renderPreview,
   save,
   setBack,
-  updateDirty,
 } from "./card/editor.js";
 import {
   initInfoFoldState,
@@ -52,8 +51,6 @@ async function init() {
     initSplitModal({ getBack, markClean });
     initSimilarPanel({
       getBack,
-      setBack,
-      updateDirty,
       isDirty,
       saveCard: () => save(undefined, renderCardSections),
     });

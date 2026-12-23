@@ -5694,33 +5694,6 @@ button.similar-list-btn:hover:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 
-.similar-snippet-callout {
-  margin-top: 10px;
-}
-
-.similar-snippet-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 4px;
-}
-
-.similar-snippet-label {
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.similar-snippet-body {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .similar-compare-back {
   max-height: 300px;
   overflow-y: auto;
@@ -6044,15 +6017,6 @@ button.similar-list-btn:hover:not(:disabled) {
   background: var(--info);
 }
 
-.similar-snippet-box {
-  width: 100%;
-  margin-top: 2px;
-  overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-muted);
-}
-
 .similar-heading {
   display: flex;
   align-items: center;
@@ -6078,25 +6042,6 @@ button.similar-list-btn:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.similar-snippet {
-  display: -webkit-box;
-  margin: 0;
-  padding: 7px 8px;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-}
-
-.similar-snippet.is-expanded {
-  display: block;
-  -webkit-line-clamp: unset;
 }
 
 .similar-card-actions {
@@ -6128,25 +6073,6 @@ button.similar-link-btn {
 button.similar-link-btn:hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--text);
-}
-
-button.similar-apply-btn {
-  gap: 3px;
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
-  box-shadow: none;
-}
-
-button.similar-apply-btn:hover:not(:disabled) {
-  border-color: rgba(5, 150, 105, 0.35);
-  background: var(--brand-soft);
-  color: var(--brand-strong);
 }
 
 .similar-skeleton {
