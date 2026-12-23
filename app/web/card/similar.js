@@ -14,10 +14,14 @@ const filterBarEl = document.getElementById("similar-status-filter");
 const refreshBtn = document.getElementById("similar-refresh");
 const closeBtn = document.getElementById("similar-close");
 const listEl = document.getElementById("similar-list");
+const footerEl = document.getElementById("similar-list-footer");
 const detailEl = document.getElementById("similar-detail");
 const frontInputEl = document.getElementById("front-input");
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const DEFAULT_LIMIT = 10;
+const LOAD_MORE_STEP = 20;
+const DEFAULT_MAX_LIMIT = 200;
 const STATUS_LABELS = {
   "": "未归档",
   ready: "已整理",
@@ -28,8 +32,11 @@ const cache = new Map();
 let defaultStatus = "ready";
 let activeStatus = defaultStatus;
 let defaultCount = 0;
+let defaultHasMore = false;
 let defaultLoaded = false;
 let loadingStatus = null;
+let loadingMoreStatus = null;
+let loadMoreError = "";
 let lastIndex = null;
 let lastMissingFront = false;
 let lastThreshold = 0.65;
@@ -119,7 +126,9 @@ function setNotice(targetEl, textEl, index, missingFront) {
 
 function updateSummary() {
   if (countEl) {
-    countEl.textContent = String(defaultCount);
+    countEl.textContent = defaultHasMore
+      ? `${defaultCount}+`
+      : String(defaultCount);
     countEl.hidden = !defaultLoaded || lastMissingFront || defaultCount === 0;
   }
   setNotice(noticeEl, noticeTextEl, lastIndex, lastMissingFront);
@@ -145,6 +154,15 @@ function updateSummary() {
       parts.push("当前卡片暂无正面向量，补齐后可检索");
     } else if (lastError) {
       parts.push("检索失败，可点击右侧刷新重试");
+    } else if (entry?.hasMore) {
+      const itemCount = getActiveItems().length;
+      parts.push(
+        scopeText,
+        thresholdText,
+        entry.limit >= entry.maxLimit
+          ? `已显示 ${itemCount} 张（已达上限）`
+          : `已显示 ${itemCount} 张（还有更多）`,
+      );
     } else {
       parts.push(scopeText, thresholdText, `共 ${getActiveItems().length} 张`);
     }
@@ -314,20 +332,68 @@ function buildScoreRow(item) {
   return meta;
 }
 
+function renderFooter() {
+  if (!footerEl) return;
+  const entry = getActiveEntry();
+  if (
+    !entry ||
+    (loadingStatus === activeStatus && !entry) ||
+    lastError ||
+    lastMissingFront ||
+    !entry.items.length ||
+    !entry.hasMore
+  ) {
+    footerEl.replaceChildren();
+    footerEl.hidden = true;
+    return;
+  }
+  footerEl.replaceChildren();
+  if (entry.limit >= entry.maxLimit) {
+    const hint = document.createElement("p");
+    hint.className = "similar-list-footer-hint";
+    hint.textContent = `已达单次展示上限 ${entry.maxLimit} 张`;
+    footerEl.append(hint);
+    footerEl.hidden = false;
+    return;
+  }
+  if (loadMoreError) {
+    const err = document.createElement("p");
+    err.className = "similar-list-footer-error";
+    err.textContent = loadMoreError;
+    footerEl.append(err);
+  }
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "ghost similar-load-more-btn";
+  const isBusy = loadingMoreStatus === activeStatus;
+  btn.disabled = isBusy;
+  btn.textContent = isBusy
+    ? "加载中…"
+    : loadMoreError
+      ? "重试加载"
+      : "显示更多";
+  btn.addEventListener("click", handleLoadMore);
+  footerEl.append(btn);
+  footerEl.hidden = false;
+}
+
 function renderList() {
   if (!listEl) return;
   const entry = getActiveEntry();
   if (loadingStatus === activeStatus && !entry) {
     renderLoadingList();
+    renderFooter();
     return;
   }
   if (lastError) {
     renderListError(lastError);
+    renderFooter();
     return;
   }
   const items = entry ? entry.items : [];
   if (lastMissingFront || !items.length) {
     renderEmptyList();
+    renderFooter();
     return;
   }
 
@@ -372,6 +438,7 @@ function renderList() {
     li.append(btn);
     listEl.append(li);
   }
+  renderFooter();
 }
 
 function applySelectionAndRender(items) {
@@ -386,23 +453,35 @@ function applySelectionAndRender(items) {
   }
 }
 
-async function fetchStatus(status, { force = false, updateUI = false } = {}) {
+async function fetchStatus(
+  status,
+  { force = false, updateUI = false, limit = DEFAULT_LIMIT } = {},
+) {
   if (!force && cache.has(status)) return cache.get(status);
-  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  const params = new URLSearchParams();
+  if (status) params.set("status", status);
+  if (limit !== DEFAULT_LIMIT) params.set("limit", String(limit));
+  const query = params.toString() ? `?${params.toString()}` : "";
   const data = await window.cm.fetchJSON(
     `/api/cards/${cardId}/similar${query}`,
   );
   const missingFront = Boolean(data.missing_front_vector);
+  const maxLimit =
+    typeof data.max_limit === "number" ? data.max_limit : DEFAULT_MAX_LIMIT;
   const entry = {
     items: missingFront ? [] : data.items || [],
     threshold: typeof data.threshold === "number" ? data.threshold : 0.65,
     index: data.index || null,
     missingFront,
+    limit,
+    hasMore: Boolean(data.has_more),
+    maxLimit,
   };
   cache.set(status, entry);
   if (status === defaultStatus) {
     defaultLoaded = true;
     defaultCount = entry.items.length;
+    defaultHasMore = entry.hasMore;
   }
   if (updateUI) {
     lastThreshold = entry.threshold;
@@ -410,6 +489,47 @@ async function fetchStatus(status, { force = false, updateUI = false } = {}) {
     lastMissingFront = entry.missingFront;
   }
   return entry;
+}
+
+async function handleLoadMore() {
+  if (isInteractionLocked()) return;
+  const status = activeStatus;
+  const entry = cache.get(status);
+  if (
+    !entry ||
+    !entry.hasMore ||
+    entry.limit >= entry.maxLimit ||
+    loadingStatus === status ||
+    loadingMoreStatus === status
+  ) {
+    return;
+  }
+  const nextLimit = Math.min(entry.maxLimit, entry.limit + LOAD_MORE_STEP);
+  const token = ++requestToken;
+  loadingMoreStatus = status;
+  loadMoreError = "";
+  renderFooter();
+  try {
+    await fetchStatus(status, {
+      force: true,
+      limit: nextLimit,
+      updateUI: status === activeStatus,
+    });
+    if (token !== requestToken) return;
+    if (isSimilarModalOpen() && status === activeStatus) {
+      renderList();
+    }
+  } catch (error) {
+    if (token !== requestToken) return;
+    loadMoreError = error.message || "加载更多失败";
+    if (isSimilarModalOpen() && status === activeStatus) renderFooter();
+  } finally {
+    if (token === requestToken) {
+      loadingMoreStatus = null;
+      if (isSimilarModalOpen() && status === activeStatus) renderFooter();
+      updateSummary();
+    }
+  }
 }
 
 async function loadSimilar(status = activeStatus, force = false) {
@@ -426,6 +546,8 @@ async function loadSimilar(status = activeStatus, force = false) {
 
   const token = ++requestToken;
   loadingStatus = status;
+  loadingMoreStatus = null;
+  loadMoreError = "";
   lastError = "";
   if (refreshBtn) refreshBtn.disabled = true;
   updateSummary();
@@ -456,6 +578,8 @@ function switchFilter(nextStatus) {
   if (isInteractionLocked()) return;
   if (nextStatus === activeStatus) return;
   activeStatus = nextStatus;
+  loadingMoreStatus = null;
+  loadMoreError = "";
   lastError = "";
   syncFilterButtons();
   loadSimilar(activeStatus, false);
@@ -464,8 +588,11 @@ function switchFilter(nextStatus) {
 function handleRefresh() {
   if (isInteractionLocked()) return;
   cache.clear();
+  loadingMoreStatus = null;
+  loadMoreError = "";
   if (activeStatus !== defaultStatus) {
     defaultLoaded = false;
+    defaultHasMore = false;
     fetchStatus(defaultStatus, { force: true, updateUI: false })
       .then(() => updateSummary())
       .catch(() => {});

@@ -25,6 +25,7 @@ except ImportError:  # pragma: no cover - 无 numpy 环境降级为纯 Python
 
 DEFAULT_THRESHOLD = 0.65
 DEFAULT_LIMIT = 10
+MAX_LIMIT = 200
 SIMILAR_STATUSES = ("draft", "ready")
 MAX_CHUNK_CHARS = 450
 MIN_CHUNK_CHARS = 50
@@ -610,6 +611,10 @@ def _search_front_hits(
     return dict(scored[:limit])
 
 
+def _empty_similar_result(threshold: float, index_status: dict, missing_front: bool) -> dict:
+    return {"items": [], "threshold": threshold, "index": index_status, "missing_front_vector": missing_front, "has_more": False, "max_limit": MAX_LIMIT}
+
+
 def find_similar_cards(
     card_id: int,
     settings: dict,
@@ -621,7 +626,7 @@ def find_similar_cards(
     if status is not None and status not in SIMILAR_STATUSES:
         raise SimilarError("不支持的状态筛选", 400)
     threshold = max(0.0, min(1.0, float(threshold)))
-    limit = max(1, min(30, int(limit)))
+    limit = max(1, min(MAX_LIMIT, int(limit)))
     dim = int(settings.get("ai_embedding_dim") or 1024)
     blob_bytes = dim * 4
     status_sql, status_params = ("kp.status = ?", (status,)) if status else ("kp.status != 'archived'", ())
@@ -643,18 +648,13 @@ def find_similar_cards(
 
         query_blob = _load_front_vector(conn, store, card_id, dim, blob_bytes)
         if query_blob is None:
-            return {
-                "items": [],
-                "threshold": threshold,
-                "index": index_status,
-                "missing_front_vector": True,
-            }
+            return _empty_similar_result(threshold, index_status, True)
 
         merged: dict[int, dict] = {}
 
-        # 第一路：正面向量相似度（vec_kp 走子查询过滤 KNN，避免全表扫虚表）
+        # 第一路：正面向量相似度（多取 1 条以精确判断 has_more）
         for kp_id, score in _search_front_hits(
-            conn, store, card_id, group_id, query_blob, dim, blob_bytes, threshold, limit, status=status
+            conn, store, card_id, group_id, query_blob, dim, blob_bytes, threshold, limit + 1, status=status
         ).items():
             merged[kp_id] = {
                 "front_score": score,
@@ -696,13 +696,9 @@ def find_similar_cards(
                 current["chunk_id"] = chunk_id
 
         if not merged:
-            return {
-                "items": [],
-                "threshold": threshold,
-                "index": index_status,
-                "missing_front_vector": False,
-            }
+            return _empty_similar_result(threshold, index_status, False)
 
+        has_more = len(merged) > limit
         # 全局 Top-limit（数学上与全量排序完全等价）
         ranked = sorted(
             merged.items(),
@@ -792,4 +788,6 @@ def find_similar_cards(
             "threshold": threshold,
             "index": index_status,
             "missing_front_vector": False,
+            "has_more": has_more,
+            "max_limit": MAX_LIMIT,
         }

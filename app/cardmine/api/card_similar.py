@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api", tags=["cards"])
 def get_similar_cards(
     card_id: int,
     threshold: float = Query(similar.DEFAULT_THRESHOLD, ge=0.0, le=1.0),
-    limit: int = Query(similar.DEFAULT_LIMIT, ge=1, le=30),
+    limit: int = Query(similar.DEFAULT_LIMIT, ge=1, le=similar.MAX_LIMIT),
     status: str | None = Query(None),
 ) -> dict:
     settings = load_settings()

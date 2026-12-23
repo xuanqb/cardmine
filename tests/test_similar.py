@@ -282,6 +282,8 @@ class SimilarCardTest(unittest.TestCase):
             payload = resp.json()
             self.assertEqual(payload["items"], [])
             self.assertTrue(payload["missing_front_vector"])
+            self.assertFalse(payload["has_more"])
+            self.assertEqual(payload["max_limit"], similar.MAX_LIMIT)
             self.assertEqual(payload["index"]["answered_cards"], 1)
             fake_client.embed.assert_not_called()
 
@@ -314,11 +316,14 @@ class SimilarCardTest(unittest.TestCase):
             q_id = self._insert_card(
                 conn, "查询题", "", g1, status="draft", front_vec=[1.0, 0.0, 0.0, 0.0]
             )
-            # 正面相似度最高（0.95），占满 limit=1 时的正面 KNN 名额
+            # 正面相似度前二（0.95 / 0.85），占满 limit=1 时探针 limit+1=2 的正面 KNN 名额
             front_top_id = self._insert_card(
                 conn, "正面第一", "", g1, front_vec=[0.95, 0.3122, 0.0, 0.0]
             )
-            # 正面相似度次高（0.70 ≥ 0.65，未进正面 Top-1），但背面高达 0.99
+            self._insert_card(
+                conn, "正面第二", "", g1, front_vec=[0.85, 0.5268, 0.0, 0.0]
+            )
+            # 正面相似度第三（0.70 ≥ 0.65，未进正面 Top-2），但背面高达 0.99
             promoted_id = self._insert_card(
                 conn,
                 "背面反超",
@@ -342,6 +347,7 @@ class SimilarCardTest(unittest.TestCase):
             q_id, _fake_settings(embedding_configured=False, dim=4), threshold=0.65, limit=1
         )
         self.assertEqual([item["id"] for item in res["items"]], [promoted_id])
+        self.assertTrue(res["has_more"])
         self.assertNotEqual(res["items"][0]["id"], front_top_id)
         # 即使未进入正面 KNN Top-1，仍应补查并回填正面分数
         self.assertAlmostEqual(res["items"][0]["front_score"], 0.7, places=2)
@@ -576,22 +582,25 @@ class SimilarCardTest(unittest.TestCase):
             return_value=_fake_settings(embedding_configured=False, dim=4),
         ):
             client = TestClient(app)
-            # limit=2 时，全部视图被两张更高分草稿占满
+            # limit=2 时，全部视图被两张更高分草稿占满，且仍有更多达标卡片
             all_resp = client.get(f"/api/cards/{q_id}/similar?limit=2")
             self.assertEqual(all_resp.status_code, 200)
             self.assertEqual([i["id"] for i in all_resp.json()["items"]], [draft_top_1, draft_back_id])
+            self.assertTrue(all_resp.json()["has_more"])
 
             # 过滤 ready 在 limit 截断前生效，能完整捞出已整理卡片且排除高分草稿
             ready_resp = client.get(f"/api/cards/{q_id}/similar?limit=2&status=ready")
             self.assertEqual(ready_resp.status_code, 200)
             self.assertEqual([i["id"] for i in ready_resp.json()["items"]], [ready_lower])
             self.assertTrue(ready_resp.json()["items"][0]["has_back"])
+            self.assertFalse(ready_resp.json()["has_more"])
 
             draft_resp = client.get(f"/api/cards/{q_id}/similar?limit=2&status=draft")
             self.assertEqual(draft_resp.status_code, 200)
             self.assertEqual(
                 [i["id"] for i in draft_resp.json()["items"]], [draft_top_1, draft_back_id]
             )
+            self.assertTrue(draft_resp.json()["has_more"])
             self.assertNotIn(draft_top_2, [i["id"] for i in draft_resp.json()["items"]])
 
             # 非法或 archived 状态返回 400 并带明确原因
@@ -625,6 +634,48 @@ class SimilarCardTest(unittest.TestCase):
             resp = client.put("/api/settings", json={"similar_default_status": bad})
             self.assertEqual(resp.status_code, 400)
             self.assertIn("不支持的相似卡默认状态", resp.json()["detail"])
+
+    def test_find_similar_supports_load_more_and_exact_has_more(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            q_id = self._insert_card(
+                conn, "查询题", "", g1, status="ready", front_vec=[1.0, 0.0, 0.0, 0.0]
+            )
+            for idx in range(35):
+                self._insert_card(
+                    conn,
+                    f"相似题 {idx}",
+                    f"答案 {idx}",
+                    g1,
+                    status="ready",
+                    front_vec=[1.0, 0.0, 0.0, 0.0],
+                )
+
+        with mock.patch(
+            "cardmine.api.card_similar.load_settings",
+            return_value=_fake_settings(embedding_configured=False, dim=4),
+        ):
+            client = TestClient(app)
+            first = client.get(f"/api/cards/{q_id}/similar?status=ready")
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(len(first.json()["items"]), 10)
+            self.assertTrue(first.json()["has_more"])
+            self.assertEqual(first.json()["max_limit"], similar.MAX_LIMIT)
+
+            expanded = client.get(f"/api/cards/{q_id}/similar?status=ready&limit=34")
+            self.assertEqual(expanded.status_code, 200)
+            self.assertEqual(len(expanded.json()["items"]), 34)
+            self.assertTrue(expanded.json()["has_more"])
+
+            exact = client.get(f"/api/cards/{q_id}/similar?status=ready&limit=35")
+            self.assertEqual(exact.status_code, 200)
+            self.assertEqual(len(exact.json()["items"]), 35)
+            self.assertFalse(exact.json()["has_more"])
+
+            too_large = client.get(
+                f"/api/cards/{q_id}/similar?status=ready&limit={similar.MAX_LIMIT + 1}"
+            )
+            self.assertEqual(too_large.status_code, 422)
 
 
 if __name__ == "__main__":
