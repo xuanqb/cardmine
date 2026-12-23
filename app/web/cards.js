@@ -3,6 +3,7 @@ const state = {
   statuses: [],
   flagged: false,
   compound: false,
+  hasBack: false,
   sort: "updated_desc",
   q: "",
   page: 1,
@@ -14,8 +15,11 @@ const treeBox = document.getElementById("module-tree");
 const listBox = document.getElementById("card-list");
 const searchInput = document.getElementById("search");
 const statusFilter = document.getElementById("status-filter");
-const flagFilter = document.getElementById("flag-filter");
-const compoundFilter = document.getElementById("compound-filter");
+const toggleFilters = [
+  ["flagged", "flagged", "flag-filter"],
+  ["compound", "compound", "compound-filter"],
+  ["hasBack", "has_back", "has-back-filter"],
+].map(([key, param, id]) => ({ key, param, el: document.getElementById(id) }));
 const sortSelect = document.getElementById("sort");
 const prevButton = document.getElementById("prev");
 const nextButton = document.getElementById("next");
@@ -121,6 +125,7 @@ function restoreState() {
           .filter((value) => STATUS_VALUES.has(value)),
         flagged: params.get("flagged") === "1",
         compound: params.get("compound") === "1",
+        hasBack: params.get("has_back") === "1",
         sort: params.get("sort") || state.sort,
         q: params.get("q") || "",
         page: Number(params.get("page") || 1),
@@ -139,6 +144,7 @@ function restoreState() {
   state.statuses = [...new Set(statuses.filter((s) => STATUS_VALUES.has(s)))];
   state.flagged = source.flagged === true;
   state.compound = source.compound === true;
+  state.hasBack = source.hasBack === true;
   if (SORT_VALUES.has(source.sort)) state.sort = source.sort;
   if (typeof source.q === "string") state.q = source.q;
   if (Number.isInteger(source.page) && source.page > 0)
@@ -146,13 +152,7 @@ function restoreState() {
 }
 
 function persistState() {
-  const params = new URLSearchParams();
-  if (state.moduleId !== null) params.set("module_id", String(state.moduleId));
-  for (const status of state.statuses) params.append("status", status);
-  if (state.flagged) params.set("flagged", "1");
-  if (state.compound) params.set("compound", "1");
-  if (state.q) params.set("q", state.q);
-  params.set("sort", state.sort);
+  const params = buildFilterParams();
   params.set("page", String(state.page));
   window.history.replaceState(null, "", `/cards?${params.toString()}`);
   try {
@@ -203,10 +203,10 @@ function syncControls() {
         : state.statuses.includes(value),
     );
   });
-  flagFilter.classList.toggle("active", state.flagged);
-  flagFilter.setAttribute("aria-pressed", String(state.flagged));
-  compoundFilter.classList.toggle("active", state.compound);
-  compoundFilter.setAttribute("aria-pressed", String(state.compound));
+  for (const { key, el } of toggleFilters) {
+    el.classList.toggle("active", state[key]);
+    el.setAttribute("aria-pressed", String(state[key]));
+  }
   sortSelect.value = state.sort;
 }
 
@@ -586,8 +586,9 @@ function buildFilterParams() {
   const params = new URLSearchParams({ sort: state.sort });
   if (state.moduleId !== null) params.set("module_id", String(state.moduleId));
   for (const status of state.statuses) params.append("status", status);
-  if (state.flagged) params.set("flagged", "1");
-  if (state.compound) params.set("compound", "1");
+  for (const { key, param } of toggleFilters) {
+    if (state[key]) params.set(param, "1");
+  }
   if (state.q) params.set("q", state.q);
   return params;
 }
@@ -1549,19 +1550,14 @@ statusFilter.addEventListener("click", (event) => {
   loadCards();
 });
 
-flagFilter.addEventListener("click", () => {
-  state.flagged = !state.flagged;
-  syncControls();
-  state.page = 1;
-  loadCards();
-});
-
-compoundFilter.addEventListener("click", () => {
-  state.compound = !state.compound;
-  syncControls();
-  state.page = 1;
-  loadCards();
-});
+for (const { key, el } of toggleFilters) {
+  el.addEventListener("click", () => {
+    state[key] = !state[key];
+    syncControls();
+    state.page = 1;
+    loadCards();
+  });
+}
 
 sortSelect.addEventListener("change", () => {
   state.sort = sortSelect.value;

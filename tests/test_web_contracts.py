@@ -257,6 +257,47 @@ class WebApiContractTest(unittest.TestCase):
         # 只有空白的查询等于不带关键词
         self.assertEqual(search("   "), sorted(front for front, _ in rows))
 
+    def test_card_has_back_filter_ignores_blank_backs(self):
+        ts = "2026-12-23T00:00:00+00:00"
+        rows = [
+            ("草稿有背面", "正文内容", "draft"),
+            ("草稿空白背面", "  \n\t\r\n  ", "draft"),
+            ("草稿空字符串", "", "draft"),
+            ("已整理有背面", "已整理正文", "ready"),
+        ]
+        ids: dict[str, int] = {}
+        with closing(db.connect()) as conn, conn:
+            gid = conn.execute(
+                "INSERT INTO module(parent_id, name, path) VALUES(NULL, '背面组', '背面组')"
+            ).lastrowid
+            for front, back, status in rows:
+                ids[front] = conn.execute(
+                    "INSERT INTO knowledge_point(front_md, front_norm, back_md, status, "
+                    "module_id, group_id, created_at, updated_at) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                    (front, front, back, status, gid, gid, ts, ts),
+                ).lastrowid
+
+        resp = self.client.get("/api/cards", params={"status": "draft", "has_back": "1"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["total"], 1)
+        self.assertEqual(
+            [item["front_md"] for item in resp.json()["items"]], ["草稿有背面"]
+        )
+
+        ids_resp = self.client.get(
+            "/api/cards/ids", params={"status": "draft", "has_back": "1"}
+        )
+        self.assertEqual(ids_resp.status_code, 200)
+        self.assertEqual(ids_resp.json()["ids"], [ids["草稿有背面"]])
+
+        all_has_back = self.client.get("/api/cards", params={"has_back": "1"})
+        self.assertEqual(all_has_back.status_code, 200)
+        self.assertEqual(
+            sorted(item["front_md"] for item in all_has_back.json()["items"]),
+            ["已整理有背面", "草稿有背面"],
+        )
+
     def test_media_fetch_url_downloads_into_local_media(self):
         from cardmine.api import media as api_media
 

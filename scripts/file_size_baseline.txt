@@ -3,6 +3,6 @@
 app/cardmine/anki/service.py 2790
 app/cardmine/review.py 1630
 app/web/app.js 1361
-app/web/cards.js 1636
+app/web/cards.js 1632
 tests/test_anki_sync.py 1201
 tests/test_review_candidates.py 1410

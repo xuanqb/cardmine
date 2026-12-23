@@ -62,6 +62,7 @@ def _build_card_filters(
     q: str | None,
     sort: str,
     compound: bool = False,
+    has_back: bool = False,
 ) -> tuple[str, list, bool] | None:
     if sort not in SORTS:
         raise HTTPException(status_code=400, detail="不支持的排序方式")
@@ -95,6 +96,9 @@ def _build_card_filters(
             "(COALESCE(s.anki_flag, 0) > 0 OR COALESCE(s.flag_clear_pending, 0) > 0)"
         )
 
+    if has_back:
+        where.append("TRIM(COALESCE(kp.back_md, ''), char(9, 10, 13, 32)) != ''")
+
     if compound:
         # 仅用于找出疑似复合卡：多个问号，或并列多个对象、且不是对比题。
         qmarks = (
@@ -124,6 +128,7 @@ def list_cards(
     status: Annotated[list[str] | None, Query()] = None,
     flagged: bool = False,
     compound: bool = False,
+    has_back: bool = False,
     q: str | None = None,
     sort: str = "updated_desc",
     page: Annotated[int, Query(ge=1)] = 1,
@@ -131,7 +136,7 @@ def list_cards(
 ) -> dict:
     with closing(connect()) as conn:
         built = _build_card_filters(
-            conn, module_id, status, flagged, q, sort, compound
+            conn, module_id, status, flagged, q, sort, compound, has_back
         )
         if built is None:
             return {
@@ -194,6 +199,7 @@ def list_card_ids(
     status: Annotated[list[str] | None, Query()] = None,
     flagged: bool = False,
     compound: bool = False,
+    has_back: bool = False,
     q: str | None = None,
     sort: str = "updated_desc",
     after: str | None = None,
@@ -208,7 +214,7 @@ def list_card_ids(
 
     with closing(connect()) as conn:
         built = _build_card_filters(
-            conn, module_id, status, flagged, q, sort, compound
+            conn, module_id, status, flagged, q, sort, compound, has_back
         )
         if built is None:
             return {
