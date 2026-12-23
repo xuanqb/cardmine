@@ -1,10 +1,9 @@
 import { cardId, showToast, state } from "./state.js";
 
-const statusBadge = document.getElementById("status-badge");
 const originBadge = document.getElementById("origin-badge");
 const ankiLinksField = document.getElementById("anki-links-field");
 const ankiLinkList = document.getElementById("anki-link-list");
-const statusSelect = document.getElementById("status-select");
+const statusSegmented = document.getElementById("status-segmented");
 const moduleSelect = document.getElementById("module-select");
 const aliasSection = document.getElementById("alias-section");
 const aliasList = document.getElementById("alias-list");
@@ -129,12 +128,31 @@ export function renderAnkiLinks() {
   }
 }
 
+export function getSelectedStatus() {
+  const active = statusSegmented.querySelector("button.active");
+  return active ? active.dataset.status : state.card?.status || "draft";
+}
+
+export function setSelectedStatus(status) {
+  for (const btn of statusSegmented.querySelectorAll("button[data-status]")) {
+    const active = btn.dataset.status === status;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+}
+
+export function bindStatusChange(onChange) {
+  statusSegmented.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-status]");
+    if (!btn || btn.classList.contains("active")) return;
+    setSelectedStatus(btn.dataset.status);
+    if (onChange) onChange();
+  });
+}
+
 export function renderInfo() {
   const card = state.card;
-  const meta = window.cm.statusMeta(card.status);
-  statusBadge.className = `badge ${meta.className}`;
-  statusBadge.textContent = meta.label;
-  statusSelect.value = card.status;
+  setSelectedStatus(card.status);
   splitOpen.hidden =
     card.status === "archived" ||
     (card.anki_links || []).some((link) => link.anki_note_id);

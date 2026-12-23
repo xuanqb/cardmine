@@ -1,3 +1,4 @@
+import { bindStatusChange, getSelectedStatus } from "./info.js";
 import {
   importMediaUrl,
   mediaMarkdown,
@@ -6,7 +7,6 @@ import {
 } from "./markdown.js";
 import { cardId, showToast, state } from "./state.js";
 
-const statusSelect = document.getElementById("status-select");
 const moduleSelect = document.getElementById("module-select");
 const frontInput = document.getElementById("front-input");
 const backTextarea = document.getElementById("back-input");
@@ -475,7 +475,7 @@ function currentSnapshot() {
   return JSON.stringify([
     frontInput.value,
     getBack(),
-    statusSelect.value,
+    getSelectedStatus(),
     moduleSelect.value,
   ]);
 }
@@ -507,7 +507,7 @@ export function canSave() {
 }
 
 export async function save(statusOverride, onSaved) {
-  const nextStatus = statusOverride || statusSelect.value;
+  const nextStatus = statusOverride || getSelectedStatus();
   if (nextStatus === "ready" && !getBack().trim()) {
     showToast("背面为空，先补充内容再整理", true);
     return false;
@@ -573,7 +573,7 @@ export function initEditor({ onSaved }) {
   saveButton.addEventListener("click", () => save(undefined, onSaved));
   saveReadyButton.addEventListener("click", () => save("ready", onSaved));
   bindMediaInput();
-  statusSelect.addEventListener("change", updateDirty);
+  bindStatusChange(updateDirty);
   moduleSelect.addEventListener("change", updateDirty);
   frontInput.addEventListener("input", () => {
     document.getElementById("front-view").textContent = frontInput.value;

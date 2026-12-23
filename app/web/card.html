@@ -244,16 +244,30 @@
                 >同步冲突</span
               >
               <span class="badge" id="origin-badge">—</span>
-              <span class="badge" id="status-badge">—</span>
             </div>
 
             <div class="field">
               <span>状态</span>
-              <select id="status-select">
-                <option value="draft">草稿</option>
-                <option value="ready">已整理</option>
-                <option value="archived">已归档</option>
-              </select>
+              <div
+                class="segmented status-segmented"
+                id="status-segmented"
+                role="group"
+                aria-label="卡片状态"
+              >
+                <button type="button" data-status="draft" aria-pressed="false">
+                  草稿
+                </button>
+                <button type="button" data-status="ready" aria-pressed="false">
+                  已整理
+                </button>
+                <button
+                  type="button"
+                  data-status="archived"
+                  aria-pressed="false"
+                >
+                  已归档
+                </button>
+              </div>
             </div>
 
             <div class="field">
