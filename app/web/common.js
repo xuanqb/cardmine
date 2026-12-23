@@ -147,7 +147,211 @@ window.cm = (() => {
     };
   }
 
+  const NOTIFY_CHANNEL_NAME = "cardmine-notify";
+  const CROSS_TAB_TOAST_MS = 3600;
+  const activeNotifications = new Map();
+  let titlePrefix = "";
+  let titleBase = "";
+  let titleNotifyTag = null;
+  let notifyPermissionRequested = false;
+  let crossTabToastTimer = null;
+  let notifyChannel = null;
+
+  function stripTitlePrefix(title) {
+    if (!titlePrefix) return title;
+    const prefixWithSpace = `${titlePrefix} `;
+    return title.startsWith(prefixWithSpace)
+      ? title.slice(prefixWithSpace.length)
+      : title;
+  }
+
+  function applyDocumentTitle() {
+    if (!titleBase) return;
+    document.title = titlePrefix ? `${titlePrefix} ${titleBase}` : titleBase;
+  }
+
+  function setDocumentTitle(baseTitle) {
+    titleBase = baseTitle || "";
+    applyDocumentTitle();
+  }
+
+  function setTitlePrefix(prefix, tag = null) {
+    if (!titleBase) {
+      titleBase = stripTitlePrefix(document.title);
+    }
+    titlePrefix = prefix || "";
+    titleNotifyTag = titlePrefix ? tag : null;
+    applyDocumentTitle();
+  }
+
+  function clearTitlePrefix(tag = null) {
+    if (tag !== null && titleNotifyTag !== null && titleNotifyTag !== tag) {
+      return;
+    }
+    if (!titlePrefix) return;
+    titlePrefix = "";
+    titleNotifyTag = null;
+    applyDocumentTitle();
+  }
+
+  function isPageForeground() {
+    if (document.hidden) return false;
+    if (typeof document.hasFocus === "function") {
+      return document.hasFocus();
+    }
+    return true;
+  }
+
+  function canUseNativeNotification() {
+    return (
+      typeof Notification !== "undefined" && Boolean(window.isSecureContext)
+    );
+  }
+
+  function requestNotifyPermission() {
+    if (notifyPermissionRequested || !canUseNativeNotification()) return;
+    if (Notification.permission !== "default") return;
+    notifyPermissionRequested = true;
+    try {
+      const result = Notification.requestPermission();
+      if (result && typeof result.catch === "function") {
+        result.catch(() => {});
+      }
+    } catch {
+      // 忽略受限环境抛出的权限异常
+    }
+  }
+
+  function showPageToast(
+    message,
+    isError = false,
+    duration = CROSS_TAB_TOAST_MS,
+  ) {
+    const toast = document.getElementById("toast");
+    if (!toast) return;
+    toast.textContent = message;
+    toast.classList.toggle("error", Boolean(isError));
+    toast.hidden = false;
+    clearTimeout(crossTabToastTimer);
+    crossTabToastTimer = setTimeout(() => {
+      toast.hidden = true;
+    }, duration);
+  }
+
+  function getNotifyChannel() {
+    if (notifyChannel || typeof BroadcastChannel === "undefined") {
+      return notifyChannel;
+    }
+    try {
+      notifyChannel = new BroadcastChannel(NOTIFY_CHANNEL_NAME);
+      notifyChannel.addEventListener("message", (event) => {
+        const data = event.data;
+        if (!data || data.type !== "notify") return;
+        if (!isPageForeground()) return;
+        const text =
+          data.toastText ||
+          (data.body ? `${data.title}：${data.body}` : data.title);
+        if (text) showPageToast(text, Boolean(data.isError));
+      });
+    } catch {
+      notifyChannel = null;
+    }
+    return notifyChannel;
+  }
+
+  function closeNativeNotification(tag) {
+    const existing = activeNotifications.get(tag);
+    if (!existing) return;
+    activeNotifications.delete(tag);
+    try {
+      existing.close();
+    } catch {
+      // 忽略已关闭通知
+    }
+  }
+
+  function clearNotification(tag = null) {
+    clearTitlePrefix(tag);
+    if (tag) {
+      closeNativeNotification(tag);
+      return;
+    }
+    for (const key of Array.from(activeNotifications.keys())) {
+      closeNativeNotification(key);
+    }
+  }
+
+  function notify({
+    title,
+    body = "",
+    isError = false,
+    tag = null,
+    prefix = "",
+    toastText = "",
+    showToastFn = null,
+    onClick = null,
+    crossTab = false,
+  }) {
+    const resolvedToast = toastText || (body ? `${title}：${body}` : title);
+    const foreground = isPageForeground();
+
+    if (prefix) {
+      setTitlePrefix(prefix, tag);
+    }
+
+    if (foreground) {
+      if (showToastFn) showToastFn(resolvedToast, Boolean(isError));
+      else showPageToast(resolvedToast, Boolean(isError));
+      return;
+    }
+
+    if (canUseNativeNotification() && Notification.permission === "granted") {
+      try {
+        if (tag) closeNativeNotification(tag);
+        const options = { body };
+        if (tag) options.tag = tag;
+        const notification = new Notification(title, options);
+        if (tag) activeNotifications.set(tag, notification);
+        notification.addEventListener("click", () => {
+          try {
+            window.focus();
+          } catch {
+            // 忽略聚焦限制
+          }
+          if (onClick) onClick();
+          clearNotification(tag);
+        });
+        notification.addEventListener("close", () => {
+          if (tag && activeNotifications.get(tag) === notification) {
+            activeNotifications.delete(tag);
+          }
+        });
+      } catch {
+        // 忽略受限环境通知构造异常
+      }
+    }
+
+    if (crossTab) {
+      const channel = getNotifyChannel();
+      if (channel) {
+        try {
+          channel.postMessage({
+            type: "notify",
+            title,
+            body,
+            toastText: resolvedToast,
+            isError: Boolean(isError),
+            tag,
+          });
+        } catch {
+          // 忽略广播异常
+        }
+      }
+    }
+  }
+
   function initShell() {
+    getNotifyChannel();
     const SIDEBAR_KEY = "cardmine.sidebar.collapsed";
     const toggle = document.getElementById("sidebar-toggle");
     const close = document.getElementById("sidebar-close");
@@ -258,5 +462,12 @@ window.cm = (() => {
     originMeta,
     flagMeta,
     ankiProbeMeta,
+    setDocumentTitle,
+    setTitlePrefix,
+    clearTitlePrefix,
+    isPageForeground,
+    requestNotifyPermission,
+    notify,
+    clearNotification,
   };
 })();

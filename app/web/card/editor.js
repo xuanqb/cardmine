@@ -484,17 +484,25 @@ export function isDirty() {
   return cleanSnapshot !== null && currentSnapshot() !== cleanSnapshot;
 }
 
+function writeDocumentTitle(title) {
+  if (typeof window.cm?.setDocumentTitle === "function") {
+    window.cm.setDocumentTitle(title);
+  } else {
+    document.title = title;
+  }
+}
+
 export function updateDirty() {
   const dirty = isDirty();
   if (dirtyIndicator) dirtyIndicator.hidden = !dirty;
   if (baseTitle) {
-    document.title = dirty ? `* ${baseTitle}` : baseTitle;
+    writeDocumentTitle(dirty ? `* ${baseTitle}` : baseTitle);
   }
 }
 
 export function setBaseTitle(front) {
   baseTitle = `cardmine · ${(front || "").slice(0, 20)}`;
-  document.title = baseTitle;
+  writeDocumentTitle(baseTitle);
 }
 
 export function markClean() {

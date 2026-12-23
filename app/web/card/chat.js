@@ -1,3 +1,8 @@
+import { createMessageElement } from "./chat-message.js";
+import {
+  createNotificationTracker,
+  requestAIPermission,
+} from "./chat-notify.js";
 import {
   readRememberedThreadId as readStoredThreadId,
   readSSE,
@@ -29,6 +34,7 @@ const THREAD_STORAGE_KEY = `cardmine.card.aiThread.${cardId}`;
 let aiThreads = [];
 let activeThreadId = null;
 let generatingThreadId = null;
+let activeStreamThreadId = null;
 let aiRequestPending = false;
 let aiStopping = false;
 let aiStreamController = null;
@@ -38,6 +44,7 @@ let editorHandlers = {
   getBack: () => "",
   setBack: () => {},
 };
+let notifyTracker = null;
 
 function readRememberedThreadId() {
   return readStoredThreadId(THREAD_STORAGE_KEY);
@@ -93,6 +100,7 @@ export function openAIDrawer() {
   syncDrawerToViewport();
   scrollChat(true);
   aiInput.focus();
+  notifyTracker?.maybeClear();
 }
 
 export function closeAIDrawer() {
@@ -105,6 +113,7 @@ export function closeAIDrawer() {
 
 function disconnectStream() {
   aiStreamSeq += 1;
+  activeStreamThreadId = null;
   if (aiStreamController) {
     aiStreamController.abort();
     aiStreamController = null;
@@ -217,112 +226,16 @@ async function setCurrentAnswer(messageId, button) {
   }
 }
 
-function appendRetryButton(container, label) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "ghost link-button";
-  button.textContent = label;
-  button.addEventListener("click", () => retryThread());
-  container.append(button);
-}
-
 function messageElement(message, { allowRetry = false } = {}) {
-  const article = document.createElement("article");
-  article.className = `ai-message ${message.role}`;
-  if (message.id) {
-    article.dataset.messageId = String(message.id);
-  }
-
-  const head = document.createElement("div");
-  head.className = "ai-message-head";
-  const role = document.createElement("span");
-  role.textContent = message.role === "user" ? "我" : "AI";
-  head.append(role);
-  if (message.status === "streaming") {
-    const badge = document.createElement("span");
-    badge.className = "ai-message-badge";
-    badge.textContent = "生成中";
-    head.append(badge);
-  } else if (message.status === "interrupted") {
-    const badge = document.createElement("span");
-    badge.className = "ai-message-badge";
-    badge.textContent = "未完成";
-    head.append(badge);
-  }
-  const isCurrent =
-    message.role === "assistant" &&
-    state.card.ai_answer_message_id === message.id;
-  if (isCurrent) {
-    const badge = document.createElement("span");
-    badge.className = "ai-message-badge current";
-    badge.textContent = "当前答案";
-    head.append(badge);
-  }
-  article.append(head);
-
-  const body = document.createElement("div");
-  body.className = "markdown-body ai-message-body";
-  if (message.role === "assistant") {
-    if (message.status === "streaming" && !(message.content || "").trim()) {
-      body.textContent = "…";
-    } else {
-      renderMarkdown(message.content || "", body);
-    }
-  } else {
-    body.textContent = message.content || "";
-  }
-  article.append(body);
-
-  if (message.role === "assistant" && message.status === "done") {
-    const actions = document.createElement("div");
-    actions.className = "ai-message-actions";
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "ghost link-button";
-    button.textContent = isCurrent ? "已是当前答案" : "设为当前答案";
-    button.disabled = isCurrent;
-    button.addEventListener("click", () =>
-      setCurrentAnswer(message.id, button),
-    );
-    actions.append(button);
-    if (isCurrent) {
-      const adopt = document.createElement("button");
-      adopt.type = "button";
-      adopt.className = "ghost link-button";
-      adopt.textContent = "覆盖背面";
-      adopt.addEventListener("click", adoptAI);
-
-      const append = document.createElement("button");
-      append.type = "button";
-      append.className = "ghost link-button";
-      append.textContent = "追加到背面";
-      append.addEventListener("click", appendAI);
-
-      const clear = document.createElement("button");
-      clear.type = "button";
-      clear.className = "ghost link-button";
-      clear.textContent = "清空答案";
-      clear.addEventListener("click", () => clearAI(clear));
-
-      actions.append(adopt, append, clear);
-    }
-    article.append(actions);
-  } else if (
-    allowRetry &&
-    message.role === "assistant" &&
-    message.status === "interrupted"
-  ) {
-    const actions = document.createElement("div");
-    actions.className = "ai-message-actions";
-    appendRetryButton(actions, "重试");
-    article.append(actions);
-  } else if (allowRetry && message.role === "user") {
-    const actions = document.createElement("div");
-    actions.className = "ai-message-actions";
-    appendRetryButton(actions, "重新生成");
-    article.append(actions);
-  }
-  return article;
+  return createMessageElement(message, {
+    allowRetry,
+    currentAnswerMessageId: state.card.ai_answer_message_id,
+    onSetCurrent: setCurrentAnswer,
+    onAdopt: adoptAI,
+    onAppend: appendAI,
+    onClear: clearAI,
+    onRetry: retryThread,
+  });
 }
 
 function renderChat(messages) {
@@ -377,6 +290,18 @@ async function refreshCardQuietly() {
   }
 }
 
+async function refreshThreadsList() {
+  try {
+    const data = await window.cm.fetchJSON(`/api/cards/${cardId}/ai-threads`);
+    aiThreads = data.threads || [];
+    generatingThreadId = data.active_thread_id || null;
+    renderThreadOptions();
+    renderAI();
+  } catch (error) {
+    /* 保留当前列表 */
+  }
+}
+
 async function consumeRunStream(url, options, hooks = {}) {
   disconnectStream();
   const seq = aiStreamSeq;
@@ -386,18 +311,17 @@ async function consumeRunStream(url, options, hooks = {}) {
   let frame = 0;
   let accumulated = hooks.initialText || "";
   let bubble = hooks.bubble || null;
-  let terminal = false;
+  let terminal = "";
   let streamError = "";
   let targetThreadId = hooks.threadId || activeThreadId;
+  activeStreamThreadId = targetThreadId;
 
+  const isViewing = () => activeThreadId === targetThreadId;
   const paint = () => {
     frame = 0;
-    if (!bubble || seq !== aiStreamSeq) return;
-    if (accumulated) {
-      renderMarkdown(accumulated, bubble);
-    } else {
-      bubble.textContent = "…";
-    }
+    if (!isViewing() || !bubble || seq !== aiStreamSeq) return;
+    if (accumulated) renderMarkdown(accumulated, bubble);
+    else bubble.textContent = "…";
     scrollChat(false);
   };
 
@@ -424,39 +348,43 @@ async function consumeRunStream(url, options, hooks = {}) {
       if (seq !== aiStreamSeq) return;
       if (event.name === "started") {
         targetThreadId = event.data.thread_id || targetThreadId;
+        activeStreamThreadId = targetThreadId;
         generatingThreadId = targetThreadId;
         if (event.data.thread) {
-          const exists = aiThreads.some(
-            (thread) => thread.id === event.data.thread.id,
-          );
+          const exists = aiThreads.some((t) => t.id === event.data.thread.id);
           if (!exists) aiThreads.unshift(event.data.thread);
           activeThreadId = event.data.thread.id;
           saveRememberedThreadId(activeThreadId);
         }
         renderThreadOptions();
-        if (hooks.onStarted) hooks.onStarted(event.data);
-        bubble = ensureStreamingBubble(event.data.message_id);
+        if (hooks.onStarted && isViewing()) hooks.onStarted(event.data);
+        if (isViewing()) bubble = ensureStreamingBubble(event.data.message_id);
         renderAI();
       } else if (event.name === "snapshot") {
         targetThreadId = event.data.thread_id || targetThreadId;
+        activeStreamThreadId = targetThreadId;
         generatingThreadId = targetThreadId;
         accumulated = event.data.text || "";
-        bubble = ensureStreamingBubble(event.data.message_id);
-        paint();
+        if (isViewing()) {
+          bubble = ensureStreamingBubble(event.data.message_id);
+          paint();
+        }
         renderThreadOptions();
         renderAI();
       } else if (event.name === "delta") {
         accumulated += event.data.text || "";
-        if (!bubble) bubble = ensureStreamingBubble(event.data.message_id);
-        if (!frame) frame = requestAnimationFrame(paint);
-      } else if (event.name === "done") {
-        terminal = true;
-      } else if (event.name === "interrupted") {
-        terminal = true;
-      } else if (event.name === "ended") {
-        terminal = true;
+        if (isViewing()) {
+          if (!bubble) bubble = ensureStreamingBubble(event.data.message_id);
+          if (!frame) frame = requestAnimationFrame(paint);
+        }
+      } else if (
+        event.name === "done" ||
+        event.name === "interrupted" ||
+        event.name === "ended"
+      ) {
+        terminal = event.name;
       } else if (event.name === "error") {
-        terminal = true;
+        terminal = "error";
         streamError = event.data.message || "生成失败";
       }
     });
@@ -467,16 +395,30 @@ async function consumeRunStream(url, options, hooks = {}) {
     }
     paint();
     if (seq !== aiStreamSeq) return;
-    if (streamError) {
+    const viewing = isViewing();
+    if (terminal === "done" || terminal === "error") {
+      notifyTracker?.emit({
+        kind: terminal,
+        cardFront: state.card?.front_md || "",
+        threadId: targetThreadId,
+        isOtherThread: !viewing,
+        error: streamError,
+      });
+    }
+    if (streamError && viewing) {
       aiError.hidden = false;
       aiError.textContent = streamError;
     }
     if (terminal || generatingThreadId === targetThreadId) {
       generatingThreadId = null;
       await refreshCardQuietly();
-      await loadThreads(activeThreadId, {
-        preserveError: Boolean(streamError),
-      });
+      if (viewing) {
+        await loadThreads(activeThreadId, {
+          preserveError: Boolean(streamError),
+        });
+      } else {
+        await refreshThreadsList();
+      }
     }
   } catch (error) {
     if (frame) {
@@ -484,8 +426,10 @@ async function consumeRunStream(url, options, hooks = {}) {
       frame = 0;
     }
     if (error.name === "AbortError" || seq !== aiStreamSeq) return;
-    aiError.hidden = false;
-    aiError.textContent = error.message || "生成失败";
+    if (isViewing()) {
+      aiError.hidden = false;
+      aiError.textContent = error.message || "生成失败";
+    }
     if (error.status === 409) {
       await loadThreads(undefined, { preserveError: true });
     }
@@ -493,6 +437,7 @@ async function consumeRunStream(url, options, hooks = {}) {
     if (frame) cancelAnimationFrame(frame);
     if (seq === aiStreamSeq) {
       aiStreamController = null;
+      activeStreamThreadId = null;
       aiRequestPending = false;
       renderAI();
     }
@@ -500,8 +445,14 @@ async function consumeRunStream(url, options, hooks = {}) {
 }
 
 async function openThread(threadId, { preserveError = false } = {}) {
-  disconnectStream();
-  activeThreadId = Number(threadId);
+  const nextId = Number(threadId);
+  const keepBgStream =
+    activeStreamThreadId !== null &&
+    generatingThreadId !== null &&
+    activeStreamThreadId === generatingThreadId &&
+    activeStreamThreadId !== nextId;
+  if (!keepBgStream) disconnectStream();
+  activeThreadId = nextId;
   saveRememberedThreadId(activeThreadId);
   if (!preserveError) {
     aiError.hidden = true;
@@ -512,14 +463,12 @@ async function openThread(threadId, { preserveError = false } = {}) {
     const data = await window.cm.fetchJSON(
       `/api/ai-threads/${activeThreadId}/messages`,
     );
-    if (data.generating) {
-      generatingThreadId = activeThreadId;
-    } else if (generatingThreadId === activeThreadId) {
-      generatingThreadId = null;
-    }
+    if (data.generating) generatingThreadId = activeThreadId;
+    else if (generatingThreadId === activeThreadId) generatingThreadId = null;
     renderThreadOptions();
     renderChat(data.messages || []);
     renderAI();
+    notifyTracker?.maybeClear();
     if (data.generating) {
       const bubble = ensureStreamingBubble(data.streaming_message_id);
       await consumeRunStream(
@@ -579,6 +528,8 @@ async function createThread(title) {
 
 async function sendToNewThread(title, content) {
   if (isBusy()) return;
+  requestAIPermission();
+  notifyTracker?.clear();
   aiRequestPending = true;
   aiError.hidden = true;
   aiError.textContent = "";
@@ -615,6 +566,8 @@ async function sendMessageText(text) {
   }
 
   aiRequestPending = true;
+  requestAIPermission();
+  notifyTracker?.clear();
   aiError.hidden = true;
   aiError.textContent = "";
   renderAI();
@@ -651,6 +604,8 @@ async function sendMessageText(text) {
 
 async function retryThread() {
   if (isBusy() || !activeThreadId) return;
+  requestAIPermission();
+  notifyTracker?.clear();
   aiRequestPending = true;
   aiError.hidden = true;
   aiError.textContent = "";
@@ -742,6 +697,16 @@ async function deleteThread() {
 
 export function initAIChat({ getBack, setBack }) {
   editorHandlers = { getBack, setBack };
+  notifyTracker = createNotificationTracker({
+    cardId,
+    isViewingThread: (threadId) =>
+      isAIDrawerOpen() && activeThreadId === threadId,
+    onOpenThread: (threadId) => {
+      openAIDrawer();
+      if (activeThreadId !== threadId) openThread(threadId);
+    },
+  });
+  notifyTracker.bindAutoClear();
 
   if (window.visualViewport) {
     window.visualViewport.addEventListener("resize", syncDrawerToViewport);
