@@ -1,7 +1,7 @@
 # 单文件行数基线：由 scripts/file_size.py --write-baseline 生成，请勿手工修改。
 # 这些存量文件已超过脚本阈值，以记录的行数作为硬上限，只许减不许增。
 app/cardmine/anki/service.py 2790
-app/cardmine/review.py 1632
+app/cardmine/review.py 1630
 app/web/app.js 1361
 app/web/cards.js 1636
 tests/test_anki_sync.py 1201

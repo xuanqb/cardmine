@@ -30,6 +30,7 @@ class BatchIn(BaseModel):
     ids: list[int] = Field(min_length=1)
     action: str
     keep_side: str = "left"
+    keep_sides: dict[int, str] | None = None
     delete_unclaimed_notes: bool = True
 
 
@@ -80,7 +81,9 @@ def resolve_candidate(candidate_id: int, payload: ResolveIn) -> dict:
 @router.post("/dup-candidates/batch")
 def resolve_batch(payload: BatchIn) -> dict:
     try:
-        result = review.resolve_batch(payload.ids, payload.action, payload.keep_side)
+        result = review.resolve_batch(
+            payload.ids, payload.action, payload.keep_side, payload.keep_sides
+        )
     except review.ReviewError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     return _cleanup_unclaimed_notes(result, payload.delete_unclaimed_notes)

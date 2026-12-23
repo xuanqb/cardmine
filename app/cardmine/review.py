@@ -561,29 +561,27 @@ def resolve_candidate(
 
 
 def resolve_batch(
-    candidate_ids: list[int], action: str, keep_side: str = "left"
+    candidate_ids: list[int],
+    action: str,
+    keep_side: str = "left",
+    keep_sides: dict[int, str] | None = None,
 ) -> dict:
     if action not in ACTIONS:
         raise ReviewError("不支持的操作")
-    resolved: list[int] = []
-    errors: list[dict] = []
-    unclaimed_notes: list[dict] = []
+    resolved, errors, unclaimed_notes = [], [], []
     seen: set[int] = set()
     for candidate_id in candidate_ids:
         if candidate_id in seen:
             continue
         seen.add(candidate_id)
         try:
-            item = resolve_candidate(candidate_id, action, keep_side)
+            side = (keep_sides or {}).get(candidate_id, keep_side)
+            item = resolve_candidate(candidate_id, action, side)
             resolved.append(candidate_id)
             unclaimed_notes.extend(item.get("unclaimed_notes") or [])
         except ReviewError as exc:
             errors.append({"id": candidate_id, "error": str(exc)})
-    return {
-        "resolved": resolved,
-        "errors": errors,
-        "unclaimed_notes": unclaimed_notes,
-    }
+    return {"resolved": resolved, "errors": errors, "unclaimed_notes": unclaimed_notes}
 
 
 def mark_deleted_notes(deleted_items: list[dict]) -> None:

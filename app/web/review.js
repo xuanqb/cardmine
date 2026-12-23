@@ -28,7 +28,6 @@ const state = {
 };
 const actionState = { page: 1, pageSize: 10, total: 0 };
 const selected = new Set();
-const keepSide = new Map();
 const backMode = new Map();
 const ACTION_LABEL = {
   merge: "合并",
@@ -53,11 +52,7 @@ function showToast(message, isError = false) {
   }, 3000);
 }
 
-const { excerpt, badge, parseCandidateReason } = relUI;
-
-function getKeepSide(id) {
-  return keepSide.get(id) || "left";
-}
+const { excerpt, badge, parseCandidateReason, getKeepSide } = relUI;
 
 function getBackMode(id) {
   return backMode.get(id) || "merge";
@@ -133,7 +128,7 @@ function keepSideControl(item, leftPane, rightPane) {
   const buttons = [];
 
   const update = (side) => {
-    keepSide.set(item.id, side);
+    relUI.setKeepSide(item.id, side);
     for (const button of buttons)
       button.classList.toggle("active", button.dataset.side === side);
     leftPane.querySelector(".compare-label").textContent = sideLabel(
@@ -315,6 +310,7 @@ function renderCandidate(item) {
 function renderCandidates(data) {
   state.total = data.total;
   listEl.textContent = "";
+  relUI.rememberDefaultSides(data.items);
 
   if (!data.items.length) {
     const empty = document.createElement("p");
@@ -445,7 +441,7 @@ async function loadCandidates(retried = false, save = false) {
 
 function clearCandidateState(id) {
   selected.delete(id);
-  keepSide.delete(id);
+  relUI.clearKeepSide(id);
   backMode.delete(id);
   relUI.clearDemoteAlias(id);
 }
@@ -519,7 +515,11 @@ async function resolveBatch(action) {
     const result = await fetchJSON("/api/dup-candidates/batch", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids, action }),
+      body: JSON.stringify(
+        action === "merge"
+          ? { ids, action, keep_sides: relUI.buildKeepSides(ids) }
+          : { ids, action },
+      ),
     });
     selected.clear();
     const errors = result.errors || [];

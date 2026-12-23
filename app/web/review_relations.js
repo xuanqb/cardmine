@@ -35,6 +35,38 @@
   }
 
   const demoteAlias = new Map();
+  const defaultKeepSides = new Map();
+  const manualKeepSides = new Map();
+
+  function defaultKeepSide(item) {
+    if (item && item.left_status === "draft" && item.right_status === "ready") {
+      return "right";
+    }
+    return "left";
+  }
+
+  function rememberDefaultSides(items) {
+    defaultKeepSides.clear();
+    for (const item of items || []) {
+      defaultKeepSides.set(item.id, defaultKeepSide(item));
+    }
+  }
+
+  function getKeepSide(id) {
+    return manualKeepSides.get(id) || defaultKeepSides.get(id) || "left";
+  }
+
+  function setKeepSide(id, side) {
+    manualKeepSides.set(id, side);
+  }
+
+  function clearKeepSide(id) {
+    manualKeepSides.delete(id);
+  }
+
+  function buildKeepSides(ids) {
+    return Object.fromEntries(ids.map((id) => [id, getKeepSide(id)]));
+  }
 
   function isAliasSuspect(item) {
     return (
@@ -210,6 +242,12 @@
       return { aiStatus: "done", text: withAlias(text) };
     },
     isAliasSuspect,
+    defaultKeepSide,
+    rememberDefaultSides,
+    getKeepSide,
+    setKeepSide,
+    clearKeepSide,
+    buildKeepSides,
     shouldDemoteAlias,
     clearDemoteAlias,
     renderRelationBadge,
