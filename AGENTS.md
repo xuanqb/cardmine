@@ -1,7 +1,7 @@
 # cardmine
 
 - 领域术语见 [GLOSSARY.md](GLOSSARY.md)，架构决策见 [docs/adr/](docs/adr/)，审查标准见 [CODING_STANDARDS.md](CODING_STANDARDS.md)，部署与本地启动见 [README.md](README.md)。
-- 检查：`scripts/check.sh`（单测 + 前端）；提交钩子：`git config core.hooksPath .githooks`。迭代期只跑相关单测，`.githooks/pre-commit` 会自动跑全量检查，无需提交前再手动双跑。
+- 检查：`scripts/check.sh`（ruff / 单文件 800 行上限 / check_css.py / eslint + prettier / 单测 + 前端测试）；提交钩子：`git config core.hooksPath .githooks`。迭代期只跑相关单测，`.githooks/pre-commit` 会自动跑全量检查，无需提交前再手动双跑。
 - 涉及未决设计选项、新表或跨模块交互时，先列明关键取舍并等确认后再写代码。
 - 关键模块导航：
   - `app/cardmine/db.py`、`app/cardmine/migrations/`：SQLite WAL 与按 `PRAGMA user_version` 递增的 SQL 迁移；本地运行数据在 `data/cardmine.db`。
