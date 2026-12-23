@@ -340,6 +340,10 @@ def _fetch_detail(conn: sqlite3.Connection, card_id: int) -> dict:
     settings = load_settings()
     detail["ai_configured"] = ai_split.client_for(settings).configured
     detail["ai_split_auto_run"] = bool(settings.get("ai_split_auto_run", False))
+    default_similar = settings.get("similar_default_status", "ready")
+    detail["similar_default_status"] = (
+        default_similar if default_similar in {"", "ready", "draft"} else "ready"
+    )
     detail["ai_stale"] = bool(
         (detail.get("ai_back_md") or "").strip()
         and detail.get("ai_front_norm")

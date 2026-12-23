@@ -31,6 +31,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "dup_high_threshold": 0.92,
     "dup_low_threshold": 0.82,
     "dup_vector_threshold": 0.92,
+    "similar_default_status": "ready",
     "anki_model": "Basic",
     "anki_sync_enabled": True,
     "anki_conflict_guard": True,
@@ -59,6 +60,7 @@ class SettingsIn(BaseModel):
     dup_high_threshold: float | None = Field(None, ge=0, le=1)
     dup_low_threshold: float | None = Field(None, ge=0, le=1)
     dup_vector_threshold: float | None = Field(None, ge=0, le=1)
+    similar_default_status: str | None = None
     anki_model: str | None = None
     anki_sync_enabled: bool | None = None
     anki_conflict_guard: bool | None = None
@@ -110,6 +112,14 @@ def update_settings(payload: SettingsIn) -> dict[str, Any]:
     merged = {**load_settings(), **updates}
     if merged["dup_high_threshold"] <= merged["dup_low_threshold"]:
         raise HTTPException(status_code=400, detail="去重高阈值必须大于低阈值")
+
+    similar_default = updates.get("similar_default_status")
+    if similar_default is not None and similar_default not in {
+        "",
+        "ready",
+        "draft",
+    }:
+        raise HTTPException(status_code=400, detail="不支持的相似卡默认状态")
 
     if updates:
         with closing(connect()) as conn, conn:

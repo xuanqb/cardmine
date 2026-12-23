@@ -25,9 +25,10 @@ const STATUS_LABELS = {
 };
 
 const cache = new Map();
-let activeStatus = "";
-let allCount = 0;
-let allLoaded = false;
+let defaultStatus = "ready";
+let activeStatus = defaultStatus;
+let defaultCount = 0;
+let defaultLoaded = false;
 let loadingStatus = null;
 let lastIndex = null;
 let lastMissingFront = false;
@@ -118,8 +119,8 @@ function setNotice(targetEl, textEl, index, missingFront) {
 
 function updateSummary() {
   if (countEl) {
-    countEl.textContent = String(allCount);
-    countEl.hidden = !allLoaded || lastMissingFront || allCount === 0;
+    countEl.textContent = String(defaultCount);
+    countEl.hidden = !defaultLoaded || lastMissingFront || defaultCount === 0;
   }
   setNotice(noticeEl, noticeTextEl, lastIndex, lastMissingFront);
   setNotice(modalNoticeEl, modalNoticeTextEl, lastIndex, lastMissingFront);
@@ -399,9 +400,9 @@ async function fetchStatus(status, { force = false, updateUI = false } = {}) {
     missingFront,
   };
   cache.set(status, entry);
-  if (status === "") {
-    allLoaded = true;
-    allCount = entry.items.length;
+  if (status === defaultStatus) {
+    defaultLoaded = true;
+    defaultCount = entry.items.length;
   }
   if (updateUI) {
     lastThreshold = entry.threshold;
@@ -463,9 +464,9 @@ function switchFilter(nextStatus) {
 function handleRefresh() {
   if (isInteractionLocked()) return;
   cache.clear();
-  if (activeStatus !== "") {
-    allLoaded = false;
-    fetchStatus("", { force: true, updateUI: false })
+  if (activeStatus !== defaultStatus) {
+    defaultLoaded = false;
+    fetchStatus(defaultStatus, { force: true, updateUI: false })
       .then(() => updateSummary())
       .catch(() => {});
   }
@@ -512,6 +513,13 @@ export function initSimilarPanel(handlers) {
     }
   }
   window.cm.bindModalDismiss(modalEl, closeModal);
-  // 进页面静默只读预加载，让左栏入口直接显示数量角标与索引提示。
-  loadSimilar("", false);
+  const rawDefault = state.card?.similar_default_status;
+  defaultStatus =
+    rawDefault === "" || rawDefault === "ready" || rawDefault === "draft"
+      ? rawDefault
+      : "ready";
+  activeStatus = defaultStatus;
+  syncFilterButtons();
+  // 进页面静默只读预加载默认状态，让左栏入口角标与打开弹窗首屏一致。
+  loadSimilar(defaultStatus, false);
 }

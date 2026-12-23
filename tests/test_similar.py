@@ -600,6 +600,32 @@ class SimilarCardTest(unittest.TestCase):
                 self.assertEqual(bad_resp.status_code, 400)
                 self.assertIn("不支持的状态筛选", bad_resp.json()["detail"])
 
+    def test_similar_default_status_setting_and_card_detail(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            card_id = self._insert_card(
+                conn, "测试题", "答案", g1, status="ready", front_vec=[1.0, 0.0, 0.0, 0.0]
+            )
+
+        client = TestClient(app)
+        self.assertEqual(client.get("/api/settings").json()["similar_default_status"], "ready")
+        self.assertEqual(
+            client.get(f"/api/cards/{card_id}").json()["similar_default_status"], "ready"
+        )
+
+        for value in ("", "draft", "ready"):
+            updated = client.put("/api/settings", json={"similar_default_status": value})
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(updated.json()["similar_default_status"], value)
+            self.assertEqual(
+                client.get(f"/api/cards/{card_id}").json()["similar_default_status"], value
+            )
+
+        for bad in ("archived", "unknown"):
+            resp = client.put("/api/settings", json={"similar_default_status": bad})
+            self.assertEqual(resp.status_code, 400)
+            self.assertIn("不支持的相似卡默认状态", resp.json()["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()
