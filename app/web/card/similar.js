@@ -1,29 +1,41 @@
 import { createSimilarDetailController } from "./similar-merge.js";
-import { cardId } from "./state.js";
+import { cardId, state } from "./state.js";
 
 const countEl = document.getElementById("similar-count");
 const openBtn = document.getElementById("similar-open");
 const noticeEl = document.getElementById("similar-notice");
 const noticeTextEl = document.getElementById("similar-notice-text");
 const modalEl = document.getElementById("similar-modal");
+const modalTitleEl = document.getElementById("similar-modal-title");
 const modalSubEl = document.getElementById("similar-modal-subtitle");
 const modalNoticeEl = document.getElementById("similar-modal-notice");
 const modalNoticeTextEl = document.getElementById("similar-modal-notice-text");
+const filterBarEl = document.getElementById("similar-status-filter");
 const refreshBtn = document.getElementById("similar-refresh");
 const closeBtn = document.getElementById("similar-close");
 const listEl = document.getElementById("similar-list");
 const detailEl = document.getElementById("similar-detail");
+const frontInputEl = document.getElementById("front-input");
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const STATUS_LABELS = {
+  "": "未归档",
+  ready: "已整理",
+  draft: "草稿",
+};
 
-let loaded = false;
-let loading = false;
-let lastItems = [];
+const cache = new Map();
+let activeStatus = "";
+let allCount = 0;
+let allLoaded = false;
+let loadingStatus = null;
 let lastIndex = null;
 let lastMissingFront = false;
 let lastThreshold = 0.65;
 let lastError = "";
 let selectedId = null;
+let renderedDetailId = null;
+let requestToken = 0;
 let detailCtrl = null;
 
 function createSvgIcon(paths, size = 12) {
@@ -49,8 +61,43 @@ function formatPercent(value) {
   return `${(Number(value || 0) * 100).toFixed(0)}%`;
 }
 
+function getCurrentFront() {
+  const live = (frontInputEl?.value || "").trim();
+  if (live) return live;
+  return (state.card?.front_md || "").trim();
+}
+
+function isFrontDirty() {
+  if (!frontInputEl || !state.card) return false;
+  return frontInputEl.value.trim() !== (state.card.front_md || "").trim();
+}
+
+function getActiveEntry() {
+  return cache.get(activeStatus) || null;
+}
+
+function getActiveItems() {
+  const entry = getActiveEntry();
+  return entry ? entry.items : [];
+}
+
+function isInteractionLocked() {
+  return Boolean(
+    detailCtrl && (detailCtrl.isBusy() || detailCtrl.hasRedirectPending()),
+  );
+}
+
 export function isSimilarModalOpen() {
   return Boolean(modalEl && !modalEl.hidden);
+}
+
+function syncFilterButtons() {
+  if (!filterBarEl) return;
+  for (const btn of filterBarEl.querySelectorAll(".similar-filter-btn")) {
+    const active = (btn.dataset.status || "") === activeStatus;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
 }
 
 function setNotice(targetEl, textEl, index, missingFront) {
@@ -71,22 +118,39 @@ function setNotice(targetEl, textEl, index, missingFront) {
 
 function updateSummary() {
   if (countEl) {
-    countEl.textContent = String(lastItems.length);
-    countEl.hidden = !loaded || lastMissingFront || lastItems.length === 0;
+    countEl.textContent = String(allCount);
+    countEl.hidden = !allLoaded || lastMissingFront || allCount === 0;
   }
   setNotice(noticeEl, noticeTextEl, lastIndex, lastMissingFront);
   setNotice(modalNoticeEl, modalNoticeTextEl, lastIndex, lastMissingFront);
-  if (modalSubEl) {
-    const thresholdText = `阈值 ≥ ${formatPercent(lastThreshold)}`;
-    if (loading && !loaded) {
-      modalSubEl.textContent = "正在检索同组相似卡…";
-    } else if (lastMissingFront) {
-      modalSubEl.textContent = "当前卡片暂无正面向量，补齐后可检索";
-    } else if (lastError) {
-      modalSubEl.textContent = "检索失败，可点击右侧刷新重试";
+  if (modalTitleEl) {
+    const front = getCurrentFront();
+    modalTitleEl.textContent = front || "相似卡";
+    if (front) {
+      modalTitleEl.title = front;
     } else {
-      modalSubEl.textContent = `同组未归档 · ${thresholdText} · 共 ${lastItems.length} 张`;
+      modalTitleEl.removeAttribute("title");
     }
+  }
+  if (modalSubEl) {
+    const entry = getActiveEntry();
+    const isLoadingActive = loadingStatus === activeStatus && !entry;
+    const scopeText = `同组${STATUS_LABELS[activeStatus] || "未归档"}`;
+    const thresholdText = `阈值 ≥ ${formatPercent(lastThreshold)}`;
+    const parts = ["相似卡"];
+    if (isLoadingActive) {
+      parts.push(`正在检索${scopeText}卡片…`);
+    } else if (lastMissingFront) {
+      parts.push("当前卡片暂无正面向量，补齐后可检索");
+    } else if (lastError) {
+      parts.push("检索失败，可点击右侧刷新重试");
+    } else {
+      parts.push(scopeText, thresholdText, `共 ${getActiveItems().length} 张`);
+    }
+    if (isFrontDirty()) {
+      parts.push("正面有未保存修改，仍按已保存版本检索");
+    }
+    modalSubEl.textContent = parts.join(" · ");
   }
 }
 
@@ -118,9 +182,10 @@ function renderListError(message) {
   retryBtn.type = "button";
   retryBtn.className = "similar-link-btn";
   retryBtn.textContent = "重试";
-  retryBtn.addEventListener("click", () => loadSimilar(true));
+  retryBtn.addEventListener("click", () => loadSimilar(activeStatus, true));
   li.append(msg, retryBtn);
   listEl.append(li);
+  renderedDetailId = null;
   if (detailCtrl) {
     detailCtrl.renderPlaceholder("查找相似卡失败", message || "请稍后重试");
   }
@@ -148,6 +213,7 @@ function renderEmptyList() {
     hint.textContent = "保存正面或前往维护页补齐后可检索";
     li.append(icon, title, hint);
     listEl.append(li);
+    renderedDetailId = null;
     if (detailCtrl) {
       detailCtrl.renderPlaceholder(
         "暂无正面向量",
@@ -163,22 +229,38 @@ function renderEmptyList() {
   );
   const title = document.createElement("p");
   title.className = "similar-empty-title";
-  title.textContent = `未找到相似度 ≥ ${formatPercent(lastThreshold)} 的同组卡片`;
+  if (activeStatus) {
+    title.textContent = `未找到相似度 ≥ ${formatPercent(lastThreshold)} 的${STATUS_LABELS[activeStatus]}同组卡片`;
+  } else {
+    title.textContent = `未找到相似度 ≥ ${formatPercent(lastThreshold)} 的同组卡片`;
+  }
   li.append(icon, title);
 
-  const indexed = Number(lastIndex?.indexed_cards || 0);
-  const answered = Number(lastIndex?.answered_cards || 0);
-  if (answered > 0 && indexed === 0) {
-    const hint = document.createElement("p");
-    hint.className = "similar-empty-hint";
-    hint.textContent = "尚未建立背面索引，可前往维护页刷新";
-    li.append(hint);
+  if (activeStatus) {
+    const showAllBtn = document.createElement("button");
+    showAllBtn.type = "button";
+    showAllBtn.className = "similar-link-btn";
+    showAllBtn.textContent = "查看全部";
+    showAllBtn.addEventListener("click", () => switchFilter(""));
+    li.append(showAllBtn);
+  } else {
+    const indexed = Number(lastIndex?.indexed_cards || 0);
+    const answered = Number(lastIndex?.answered_cards || 0);
+    if (answered > 0 && indexed === 0) {
+      const hint = document.createElement("p");
+      hint.className = "similar-empty-hint";
+      hint.textContent = "尚未建立背面索引，可前往维护页刷新";
+      li.append(hint);
+    }
   }
   listEl.append(li);
+  renderedDetailId = null;
   if (detailCtrl) {
     detailCtrl.renderPlaceholder(
       "暂无相似卡",
-      `当前没有同组卡片达到 ${formatPercent(lastThreshold)} 相似度阈值。`,
+      activeStatus
+        ? `当前没有${STATUS_LABELS[activeStatus]}同组卡片达到 ${formatPercent(lastThreshold)} 相似度阈值。`
+        : `当前没有同组卡片达到 ${formatPercent(lastThreshold)} 相似度阈值。`,
     );
   }
 }
@@ -210,11 +292,16 @@ function buildScoreRow(item) {
     tag.textContent = `背面 ${formatPercent(item.back_score)}`;
     pills.append(tag);
   }
-  if (item.status === "draft") {
-    const draft = document.createElement("span");
-    draft.className = "similar-tag";
-    draft.textContent = "草稿";
-    pills.append(draft);
+  const statusTag = document.createElement("span");
+  const statusMeta = window.cm.statusMeta(item.status);
+  statusTag.className = `similar-tag is-${item.status === "ready" ? "ready" : "draft"}`;
+  statusTag.textContent = statusMeta.label;
+  pills.append(statusTag);
+  if (!item.has_back) {
+    const emptyTag = document.createElement("span");
+    emptyTag.className = "similar-tag is-empty";
+    emptyTag.textContent = "无背面";
+    pills.append(emptyTag);
   }
   meta.append(pills);
   if (item.mention_count > 0) {
@@ -228,7 +315,8 @@ function buildScoreRow(item) {
 
 function renderList() {
   if (!listEl) return;
-  if (loading && !loaded) {
+  const entry = getActiveEntry();
+  if (loadingStatus === activeStatus && !entry) {
     renderLoadingList();
     return;
   }
@@ -236,13 +324,14 @@ function renderList() {
     renderListError(lastError);
     return;
   }
-  if (lastMissingFront || !lastItems.length) {
+  const items = entry ? entry.items : [];
+  if (lastMissingFront || !items.length) {
     renderEmptyList();
     return;
   }
 
   listEl.replaceChildren();
-  for (const item of lastItems) {
+  for (const item of items) {
     const hasFront =
       item.front_score !== null && item.front_score !== undefined;
     const hasBack = item.back_score !== null && item.back_score !== undefined;
@@ -273,12 +362,9 @@ function renderList() {
     btn.append(bar);
 
     btn.addEventListener("click", () => {
-      if (
-        detailCtrl &&
-        (detailCtrl.isBusy() || detailCtrl.hasRedirectPending())
-      )
-        return;
+      if (isInteractionLocked()) return;
       selectedId = item.id;
+      renderedDetailId = item.id;
       syncActiveClass();
       if (detailCtrl) detailCtrl.selectItem(item);
     });
@@ -287,55 +373,121 @@ function renderList() {
   }
 }
 
-async function loadSimilar(force = false) {
-  if (loading || (loaded && !force)) return;
-  loading = true;
+function applySelectionAndRender(items) {
+  const keep = items.find((item) => item.id === selectedId) || null;
+  const next = keep || items[0] || null;
+  selectedId = next ? next.id : null;
+  renderList();
+  if (!next || !detailCtrl) return;
+  if (renderedDetailId !== next.id) {
+    renderedDetailId = next.id;
+    detailCtrl.selectItem(next);
+  }
+}
+
+async function fetchStatus(status, { force = false, updateUI = false } = {}) {
+  if (!force && cache.has(status)) return cache.get(status);
+  const query = status ? `?status=${encodeURIComponent(status)}` : "";
+  const data = await window.cm.fetchJSON(
+    `/api/cards/${cardId}/similar${query}`,
+  );
+  const missingFront = Boolean(data.missing_front_vector);
+  const entry = {
+    items: missingFront ? [] : data.items || [],
+    threshold: typeof data.threshold === "number" ? data.threshold : 0.65,
+    index: data.index || null,
+    missingFront,
+  };
+  cache.set(status, entry);
+  if (status === "") {
+    allLoaded = true;
+    allCount = entry.items.length;
+  }
+  if (updateUI) {
+    lastThreshold = entry.threshold;
+    lastIndex = entry.index;
+    lastMissingFront = entry.missingFront;
+  }
+  return entry;
+}
+
+async function loadSimilar(status = activeStatus, force = false) {
+  if (!force && cache.has(status)) {
+    const cached = cache.get(status);
+    lastError = "";
+    lastThreshold = cached.threshold;
+    lastIndex = cached.index;
+    lastMissingFront = cached.missingFront;
+    if (isSimilarModalOpen()) applySelectionAndRender(cached.items);
+    updateSummary();
+    return;
+  }
+
+  const token = ++requestToken;
+  loadingStatus = status;
   lastError = "";
   if (refreshBtn) refreshBtn.disabled = true;
   updateSummary();
-  if (isSimilarModalOpen()) renderLoadingList();
+  if (isSimilarModalOpen() && status === activeStatus) renderLoadingList();
   try {
-    const data = await window.cm.fetchJSON(`/api/cards/${cardId}/similar`);
-    loaded = true;
-    lastThreshold =
-      typeof data.threshold === "number" ? data.threshold : lastThreshold;
-    lastIndex = data.index || null;
-    lastMissingFront = Boolean(data.missing_front_vector);
-    lastItems = lastMissingFront ? [] : data.items || [];
-    if (isSimilarModalOpen()) {
-      const keep = lastItems.find((item) => item.id === selectedId);
-      const next = keep || lastItems[0] || null;
-      selectedId = next ? next.id : null;
-      renderList();
-      if (detailCtrl && next) detailCtrl.selectItem(next);
+    const entry = await fetchStatus(status, {
+      force,
+      updateUI: status === activeStatus,
+    });
+    if (token !== requestToken) return;
+    if (isSimilarModalOpen() && status === activeStatus) {
+      applySelectionAndRender(entry.items);
     }
   } catch (error) {
+    if (token !== requestToken) return;
     lastError = error.message || "查找相似卡失败";
-    if (isSimilarModalOpen()) renderList();
+    if (isSimilarModalOpen() && status === activeStatus) renderList();
   } finally {
-    loading = false;
-    if (refreshBtn) refreshBtn.disabled = false;
-    updateSummary();
+    if (token === requestToken) {
+      loadingStatus = null;
+      if (refreshBtn) refreshBtn.disabled = false;
+      updateSummary();
+    }
   }
+}
+
+function switchFilter(nextStatus) {
+  if (isInteractionLocked()) return;
+  if (nextStatus === activeStatus) return;
+  activeStatus = nextStatus;
+  lastError = "";
+  syncFilterButtons();
+  loadSimilar(activeStatus, false);
+}
+
+function handleRefresh() {
+  if (isInteractionLocked()) return;
+  cache.clear();
+  if (activeStatus !== "") {
+    allLoaded = false;
+    fetchStatus("", { force: true, updateUI: false })
+      .then(() => updateSummary())
+      .catch(() => {});
+  }
+  loadSimilar(activeStatus, true);
 }
 
 function openModal() {
   if (!modalEl) return;
   modalEl.hidden = false;
   document.body.classList.add("modal-open");
+  syncFilterButtons();
   updateSummary();
-  if (!loaded && !loading) {
-    loadSimilar(false);
+  const entry = getActiveEntry();
+  if (!entry) {
+    loadSimilar(activeStatus, false);
     return;
   }
-  renderList();
-  if (!lastError && !lastMissingFront && lastItems.length) {
-    const current =
-      lastItems.find((item) => item.id === selectedId) || lastItems[0];
-    selectedId = current.id;
-    syncActiveClass();
-    if (detailCtrl) detailCtrl.selectItem(current);
-  }
+  lastThreshold = entry.threshold;
+  lastIndex = entry.index;
+  lastMissingFront = entry.missingFront;
+  applySelectionAndRender(entry.items);
+  updateSummary();
 }
 
 function closeModal() {
@@ -351,17 +503,15 @@ export function initSimilarPanel(handlers) {
   detailCtrl = createSimilarDetailController(detailEl, handlers);
   if (openBtn) openBtn.addEventListener("click", openModal);
   if (closeBtn) closeBtn.addEventListener("click", closeModal);
-  if (refreshBtn) {
-    refreshBtn.addEventListener("click", () => {
-      if (
-        detailCtrl &&
-        (detailCtrl.isBusy() || detailCtrl.hasRedirectPending())
-      )
-        return;
-      loadSimilar(true);
-    });
+  if (refreshBtn) refreshBtn.addEventListener("click", handleRefresh);
+  if (filterBarEl) {
+    for (const btn of filterBarEl.querySelectorAll(".similar-filter-btn")) {
+      btn.addEventListener("click", () =>
+        switchFilter(btn.dataset.status || ""),
+      );
+    }
   }
   window.cm.bindModalDismiss(modalEl, closeModal);
   // 进页面静默只读预加载，让左栏入口直接显示数量角标与索引提示。
-  loadSimilar(false);
+  loadSimilar("", false);
 }

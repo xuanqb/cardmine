@@ -651,7 +651,7 @@
           <div class="split-title-group">
             <h2 id="similar-modal-title">相似卡</h2>
             <p class="split-subtitle" id="similar-modal-subtitle">
-              同组未归档 · 正面与背面分块向量检索
+              相似卡 · 同组未归档 · 正面与背面分块向量检索
             </p>
           </div>
           <div class="split-head-tools">
@@ -692,7 +692,40 @@
 
         <div class="similar-modal-body">
           <aside class="similar-modal-list-pane" aria-label="相似卡列表">
-            <ul class="similar-list" id="similar-list"></ul>
+            <div
+              class="similar-filter-bar"
+              id="similar-status-filter"
+              role="group"
+              aria-label="按卡片状态筛选"
+            >
+              <button
+                type="button"
+                class="similar-filter-btn active"
+                data-status=""
+                aria-pressed="true"
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                class="similar-filter-btn"
+                data-status="ready"
+                aria-pressed="false"
+              >
+                已整理
+              </button>
+              <button
+                type="button"
+                class="similar-filter-btn"
+                data-status="draft"
+                aria-pressed="false"
+              >
+                草稿
+              </button>
+            </div>
+            <div class="similar-list-scroll">
+              <ul class="similar-list" id="similar-list"></ul>
+            </div>
           </aside>
           <section
             class="similar-modal-detail-pane"

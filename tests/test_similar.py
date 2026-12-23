@@ -527,6 +527,79 @@ class SimilarCardTest(unittest.TestCase):
             )
             self.assertNotIn("第三张卡片", surv_only.json()["card"]["back_md"])
 
+    def test_find_similar_filters_status_before_limit_and_validates(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            q_id = self._insert_card(
+                conn, "查询题", "", g1, status="draft", front_vec=[1.0, 0.0, 0.0, 0.0]
+            )
+            draft_top_1 = self._insert_card(
+                conn, "草稿一", "", g1, status="draft", front_vec=[0.99, 0.141, 0.0, 0.0]
+            )
+            draft_top_2 = self._insert_card(
+                conn, "草稿二", "", g1, status="draft", front_vec=[0.95, 0.3122, 0.0, 0.0]
+            )
+            ready_lower = self._insert_card(
+                conn,
+                "已整理题",
+                "完整答案内容。",
+                g1,
+                status="ready",
+                front_vec=[0.8, 0.6, 0.0, 0.0],
+            )
+            # 背面高分草稿，应被 status=ready 排除
+            draft_back_id = self._insert_card(
+                conn,
+                "有背面草稿",
+                "草稿答案内容。",
+                g1,
+                status="draft",
+                front_vec=[0.0, 1.0, 0.0, 0.0],
+            )
+            cid = int(
+                conn.execute(
+                    "INSERT INTO kp_back_chunk(kp_id, chunk_index, heading, text, back_hash) "
+                    "VALUES(?, 0, '答', '草稿答案内容。', 'h')",
+                    (draft_back_id,),
+                ).lastrowid
+            )
+            conn.execute(
+                "INSERT INTO kp_back_embedding(chunk_id, dim, vector) VALUES(?, 4, ?)",
+                (cid, _vec([0.98, 0.199, 0.0, 0.0])),
+            )
+            self._insert_card(
+                conn, "归档题", "归档答案", g1, status="archived", front_vec=[1.0, 0.0, 0.0, 0.0]
+            )
+
+        with mock.patch(
+            "cardmine.api.card_similar.load_settings",
+            return_value=_fake_settings(embedding_configured=False, dim=4),
+        ):
+            client = TestClient(app)
+            # limit=2 时，全部视图被两张更高分草稿占满
+            all_resp = client.get(f"/api/cards/{q_id}/similar?limit=2")
+            self.assertEqual(all_resp.status_code, 200)
+            self.assertEqual([i["id"] for i in all_resp.json()["items"]], [draft_top_1, draft_back_id])
+
+            # 过滤 ready 在 limit 截断前生效，能完整捞出已整理卡片且排除高分草稿
+            ready_resp = client.get(f"/api/cards/{q_id}/similar?limit=2&status=ready")
+            self.assertEqual(ready_resp.status_code, 200)
+            self.assertEqual([i["id"] for i in ready_resp.json()["items"]], [ready_lower])
+            self.assertTrue(ready_resp.json()["items"][0]["has_back"])
+
+            draft_resp = client.get(f"/api/cards/{q_id}/similar?limit=2&status=draft")
+            self.assertEqual(draft_resp.status_code, 200)
+            self.assertEqual(
+                [i["id"] for i in draft_resp.json()["items"]], [draft_top_1, draft_back_id]
+            )
+            self.assertNotIn(draft_top_2, [i["id"] for i in draft_resp.json()["items"]])
+
+            # 非法或 archived 状态返回 400 并带明确原因
+            for bad in ("archived", "invalid"):
+                bad_resp = client.get(f"/api/cards/{q_id}/similar?status={bad}")
+                self.assertEqual(bad_resp.status_code, 400)
+                self.assertIn("不支持的状态筛选", bad_resp.json()["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

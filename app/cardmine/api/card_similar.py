@@ -16,11 +16,12 @@ def get_similar_cards(
     card_id: int,
     threshold: float = Query(similar.DEFAULT_THRESHOLD, ge=0.0, le=1.0),
     limit: int = Query(similar.DEFAULT_LIMIT, ge=1, le=30),
+    status: str | None = Query(None),
 ) -> dict:
     settings = load_settings()
     try:
         return similar.find_similar_cards(
-            card_id, settings, threshold=threshold, limit=limit
+            card_id, settings, threshold=threshold, limit=limit, status=status
         )
     except similar.SimilarError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc

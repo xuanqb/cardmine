@@ -25,6 +25,7 @@ except ImportError:  # pragma: no cover - 无 numpy 环境降级为纯 Python
 
 DEFAULT_THRESHOLD = 0.65
 DEFAULT_LIMIT = 10
+SIMILAR_STATUSES = ("draft", "ready")
 MAX_CHUNK_CHARS = 450
 MIN_CHUNK_CHARS = 50
 MAX_BACK_EMBED_CHARS = 1200
@@ -566,35 +567,28 @@ def _search_front_hits(
     blob_bytes: int,
     threshold: float,
     limit: int,
+    status: str | None = None,
 ) -> dict[int, float]:
     """返回同组未归档卡片中正面向量相似度达标的 Top-limit {kp_id: score}。"""
     if store is None:
         return {}
+    status_sql, status_params = ("status = ?", (status,)) if status else ("status != 'archived'", ())
     if store.kind == "vec":
         rows = conn.execute(
             "SELECT kp_id, distance FROM vec_kp "
             "WHERE embedding MATCH ? "
-            "AND kp_id IN ("
-            "  SELECT id FROM knowledge_point "
-            "  WHERE group_id IS ? AND status != 'archived' AND id != ?"
-            ") "
+            f"AND kp_id IN (SELECT id FROM knowledge_point WHERE group_id IS ? AND {status_sql} AND id != ?) "
             "AND k = ? ORDER BY distance",
-            (query_blob, group_id, card_id, limit),
+            (query_blob, group_id, *status_params, card_id, limit),
         ).fetchall()
-        hits: dict[int, float] = {}
-        for row in rows:
-            score = 1.0 - float(row["distance"])
-            if score >= threshold:
-                hits[int(row["kp_id"])] = score
-        return hits
+        return {int(r["kp_id"]): 1.0 - float(r["distance"]) for r in rows if 1.0 - float(r["distance"]) >= threshold}
 
     # 降级路径（无 sqlite-vec，使用普通表 kp_embedding）
     peer_ids = [
         int(row["id"])
         for row in conn.execute(
-            "SELECT id FROM knowledge_point "
-            "WHERE group_id IS ? AND status != 'archived' AND id != ?",
-            (group_id, card_id),
+            f"SELECT id FROM knowledge_point WHERE group_id IS ? AND {status_sql} AND id != ?",
+            (group_id, *status_params, card_id),
         ).fetchall()
     ]
     if not peer_ids:
@@ -621,12 +615,16 @@ def find_similar_cards(
     settings: dict,
     threshold: float = DEFAULT_THRESHOLD,
     limit: int = DEFAULT_LIMIT,
+    status: str | None = None,
 ) -> dict:
     """只读检索同组未归档相似卡，合并正面向量与背面分块向量并按最高分去重排序。"""
+    if status is not None and status not in SIMILAR_STATUSES:
+        raise SimilarError("不支持的状态筛选", 400)
     threshold = max(0.0, min(1.0, float(threshold)))
     limit = max(1, min(30, int(limit)))
     dim = int(settings.get("ai_embedding_dim") or 1024)
     blob_bytes = dim * 4
+    status_sql, status_params = ("kp.status = ?", (status,)) if status else ("kp.status != 'archived'", ())
     with closing(connect()) as conn:
         target = conn.execute(
             "SELECT id, group_id FROM knowledge_point WHERE id = ?",
@@ -656,7 +654,7 @@ def find_similar_cards(
 
         # 第一路：正面向量相似度（vec_kp 走子查询过滤 KNN，避免全表扫虚表）
         for kp_id, score in _search_front_hits(
-            conn, store, card_id, group_id, query_blob, dim, blob_bytes, threshold, limit
+            conn, store, card_id, group_id, query_blob, dim, blob_bytes, threshold, limit, status=status
         ).items():
             merged[kp_id] = {
                 "front_score": score,
@@ -670,8 +668,8 @@ def find_similar_cards(
             "FROM kp_back_chunk c "
             "JOIN kp_back_embedding e ON e.chunk_id = c.id AND e.dim = ? "
             "JOIN knowledge_point kp ON kp.id = c.kp_id "
-            "WHERE kp.group_id IS ? AND kp.status != 'archived' AND kp.id != ?",
-            (dim, group_id, card_id),
+            f"WHERE kp.group_id IS ? AND {status_sql} AND kp.id != ?",
+            (dim, group_id, *status_params, card_id),
         ).fetchall()
         c_entries: list[tuple[int, int]] = []
         c_blobs: list[bytes] = []

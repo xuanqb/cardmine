@@ -5518,6 +5518,14 @@ button.similar-open-btn {
   border-bottom: 1px solid var(--border);
 }
 
+#similar-modal-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
 .similar-modal-body {
   display: grid;
   grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
@@ -5527,10 +5535,57 @@ button.similar-open-btn {
 }
 
 .similar-modal-list-pane {
-  overflow-y: auto;
-  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
   border-right: 1px solid var(--border);
   background: var(--surface-muted);
+}
+
+.similar-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: none;
+  gap: 3px;
+  margin: 10px 12px 0;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+button.similar-filter-btn {
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+button.similar-filter-btn:hover:not(:disabled):not(.active) {
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+button.similar-filter-btn.active {
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+  font-weight: 600;
+}
+
+.similar-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 12px;
 }
 
 .similar-modal-detail-pane {
@@ -5945,6 +6000,18 @@ button.similar-list-btn:hover:not(:disabled) {
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
+}
+
+.similar-tag.is-ready {
+  border-color: transparent;
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+}
+
+.similar-tag.is-empty {
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-muted);
 }
 
 .similar-mentions {
