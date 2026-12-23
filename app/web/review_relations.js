@@ -45,7 +45,7 @@
 
   function shouldDemoteAlias(item) {
     if (!isAliasSuspect(item)) return false;
-    return demoteAlias.has(item.id) ? demoteAlias.get(item.id) : true;
+    return demoteAlias.has(item.id) ? demoteAlias.get(item.id) : false;
   }
 
   function clearDemoteAlias(candidateId) {
