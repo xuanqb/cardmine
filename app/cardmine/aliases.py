@@ -449,6 +449,7 @@ def backfill_embeddings(conn, client, dim: int, batch: int = 64) -> int:
         "WHERE embed_dim IS NOT NULL AND embed_dim != ?",
         (dim,),
     )
+    conn.commit()
     total = 0
     while True:
         rows = conn.execute(

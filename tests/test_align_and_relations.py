@@ -581,6 +581,98 @@ class AlignAndRelationsIntegrationTest(unittest.TestCase):
             ]
             self.assertEqual(units, [1, 2])
 
+    def test_process_post_releases_write_lock_during_embed_and_align(self):
+        import sqlite3
+        from unittest.mock import patch
+
+        from cardmine import aliases
+        from cardmine.collect.service import _process_post
+
+        def _assert_other_writer_unlocked(tag: str) -> None:
+            other = sqlite3.connect(config.DB_PATH, timeout=0.05)
+            try:
+                other.execute("PRAGMA busy_timeout = 50")
+                other.execute(
+                    "UPDATE knowledge_point SET back_md = ? WHERE id = ?",
+                    (tag, existing_id),
+                )
+                other.commit()
+            finally:
+                other.close()
+
+        with closing(db.connect()) as conn:
+            existing_id = self._insert_card(conn, "旧卡", _unit_vec(1.0, 0.0))
+            # 预先放一条旧 mention，复现重切时 DELETE FROM mention 的写事务场景
+            conn.execute(
+                "INSERT INTO mention(post_id, unit_no, seq, raw_text, kp_id, status, created_at) "
+                "VALUES(?, 0, 1, '旧原话', ?, 'attached', ?)",
+                (self.post_id, existing_id, TS),
+            )
+            conn.execute(
+                "UPDATE post SET clean_md = '新问题？' WHERE id = ?",
+                (self.post_id,),
+            )
+            conn.commit()
+
+            calls: list[str] = []
+
+            class _LockCheckClient:
+                configured = True
+                embeddings_configured = True
+
+                def embed(self, texts: list[str]) -> list[list[float]]:
+                    calls.append("embed")
+                    _assert_other_writer_unlocked("during-embed")
+                    return [_unit_vec(0.99, 0.141) for _ in texts]
+
+                def chat_json(self, system: str, user: str, **_kwargs) -> dict:
+                    calls.append("chat_json")
+                    _assert_other_writer_unlocked("during-align")
+                    return {
+                        "relation": "DISTINCT",
+                        "matched_ids": [],
+                        "residual_questions": [],
+                        "reason": "distinct",
+                    }
+
+            client = _LockCheckClient()
+            merger = Merger(conn, client, self._settings())
+            report = FetchReport()
+            extracted = [
+                {"unit_no": 0, "raw_question": "新原话", "question": "新问题？", "module": None, "context": None},
+            ]
+            with patch(
+                "cardmine.collect.service._extract_with_checkpoints",
+                return_value=extracted,
+            ):
+                _process_post(conn, merger, client, self.post_id, report)
+
+            self.assertEqual(calls, ["embed", "chat_json"])
+            back_md = conn.execute(
+                "SELECT back_md FROM knowledge_point WHERE id = ?", (existing_id,)
+            ).fetchone()[0]
+            self.assertEqual(back_md, "during-align")
+
+            # aliases.backfill_embeddings 在首批 UPDATE 清除旧维度后也必须释放写锁
+            conn.execute(
+                "INSERT INTO kp_alias(owner_kp_id, front_md, front_norm, group_id, embed_dim, embedding, created_at, match_mode) "
+                "VALUES(?, '旧维度别名', '旧维度别名', ?, 2, ?, ?, 'full')",
+                (existing_id, self.gid, _pack([1.0, 0.0]), TS),
+            )
+            conn.commit()
+            alias_calls = 0
+
+            class _AliasClient:
+                def embed(self, texts: list[str]) -> list[list[float]]:
+                    nonlocal alias_calls
+                    alias_calls += 1
+                    _assert_other_writer_unlocked("during-alias-backfill")
+                    return [_unit_vec(1.0, 0.0) for _ in texts]
+
+            updated = aliases.backfill_embeddings(conn, _AliasClient(), DIM)
+            self.assertEqual(updated, 1)
+            self.assertEqual(alias_calls, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

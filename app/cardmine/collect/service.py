@@ -354,6 +354,8 @@ def _process_post(
         return []
 
     conn.execute("DELETE FROM mention WHERE post_id = ?", (post_id,))
+    # 立即释放写锁，避免归并阶段的向量/LLM 网络请求阻塞前台写入
+    conn.commit()
     report.processed_posts += 1
     _notify(progress, "归并题目", 0, 1)
     items = _store_mentions(conn, merger, post_id, group, group_id, mentions, report)
@@ -441,6 +443,8 @@ def _store_mentions(
                     (post_id, unit_no, seq, raw_text, item.get("context"), utc_now()),
                 )
                 mention_id = int(cursor.lastrowid)
+        # 调用 embed / LLM 对齐前提交已写入的模块与占位 mention，避免跨 HTTP 持写锁
+        conn.commit()
         # 同一原话本轮刚新建的兄弟原子卡跳过向量互撞；命中既有老卡的 attached 不排除，
         # 避免漏掉「后续原子卡 vs 老胖卡」的包含检测。精确匹配仍保持生效以便自然去重。
         action, kp_id = merger.resolve(
@@ -457,6 +461,7 @@ def _store_mentions(
             if dup_link is not None:
                 if not using_failed_slot:
                     conn.execute("DELETE FROM mention WHERE id = ?", (mention_id,))
+                conn.commit()
                 continue
         elif not using_failed_slot:
             failed_by_seq[seq_key] = mention_id
@@ -477,6 +482,7 @@ def _store_mentions(
                 "UPDATE mention SET kp_id = ?, status = ? WHERE id = ?",
                 (kp_id, status, mention_id),
             )
+        conn.commit()
         report.mentions += 1
         if action == "attached":
             report.attached += 1
