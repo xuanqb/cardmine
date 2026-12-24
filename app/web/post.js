@@ -12,7 +12,15 @@ const FILTER_OPTIONS = [
   { key: "draft", label: "草稿" },
   { key: "ready", label: "已整理" },
   { key: "archived", label: "已归档" },
+  { key: "skipped", label: "不可复用" },
 ];
+
+const SKIP_REASON_LABELS = {
+  personal: "个人经历",
+  project: "项目追问",
+  scenario: "强场景追问",
+  other: "其他",
+};
 
 const AI_NOTICE = {
   failed: "切题失败，仍在自动重试",
@@ -317,12 +325,15 @@ function renderMarkdown(source) {
 function renderMeta(post) {
   document.title = `cardmine · ${post.title.slice(0, 20)}`;
   document.getElementById("post-title").textContent = post.title;
+  const allMentions = post.mentions || [];
+  const activeMentions = allMentions.filter(
+    (item) => item.status !== "skipped",
+  );
+  const skippedCount = allMentions.length - activeMentions.length;
   const questionCount = new Set(
-    (post.mentions || []).map(
-      (item) => normText(item.raw_text) || item.raw_text,
-    ),
+    activeMentions.map((item) => normText(item.raw_text) || item.raw_text),
   ).size;
-  const mentionTotal = (post.mentions || []).length;
+  const mentionTotal = activeMentions.length;
   const meta = [
     post.feed_name,
     post.author || "匿名",
@@ -331,10 +342,12 @@ function renderMeta(post) {
       ? `${questionCount} 个问题 · ${mentionTotal} 条提及`
       : `${questionCount} 个问题`,
   ];
+  if (skippedCount > 0) meta.push(`${skippedCount} 条不可复用`);
   document.getElementById("post-meta").textContent = meta.join(" · ");
 }
 
 function mentionStatusKey(mention) {
+  if (mention.status === "skipped") return "skipped";
   return mention.kp_id && STATUS_VALUES.has(mention.kp_status)
     ? mention.kp_status
     : "unlinked";
@@ -348,7 +361,13 @@ function renderStatusFilter(mentions) {
     return;
   }
   filterBar.hidden = false;
-  const counts = { all: mentions.length, draft: 0, ready: 0, archived: 0 };
+  const counts = {
+    all: mentions.length,
+    draft: 0,
+    ready: 0,
+    archived: 0,
+    skipped: 0,
+  };
   for (const mention of mentions) {
     const key = mentionStatusKey(mention);
     if (key !== "unlinked") counts[key] += 1;
@@ -435,7 +454,12 @@ function renderMentions(mentions) {
 
     const badges = document.createElement("div");
     badges.className = "mention-badges";
-    if (statusKey !== "unlinked") {
+    if (statusKey === "skipped") {
+      const skipBadge = document.createElement("span");
+      skipBadge.className = "badge mention-status skipped";
+      skipBadge.textContent = "不可复用";
+      badges.append(skipBadge);
+    } else if (statusKey !== "unlinked") {
       const status = window.cm.statusMeta(mention.kp_status);
       const statusBadge = document.createElement("span");
       statusBadge.className = `badge mention-status ${status.className}`;
@@ -469,6 +493,17 @@ function renderMentions(mentions) {
       context.className = "mention-context";
       context.textContent = mention.context_md;
       card.append(context);
+    }
+
+    if (statusKey === "skipped") {
+      const reasonLabel =
+        SKIP_REASON_LABELS[mention.skip_reason] || SKIP_REASON_LABELS.other;
+      const reasonLine = document.createElement("p");
+      reasonLine.className = "mention-skip-reason";
+      reasonLine.textContent = mention.skip_detail
+        ? `不可复用原因：${reasonLabel} · ${mention.skip_detail}`
+        : `不可复用原因：${reasonLabel}`;
+      card.append(reasonLine);
     }
 
     if (

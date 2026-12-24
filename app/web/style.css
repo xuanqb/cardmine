@@ -924,6 +924,11 @@ a.sidebar-footnote:hover {
   color: var(--text-muted);
 }
 
+.badge.skipped {
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
 .badge.ai {
   border-color: rgba(5, 150, 105, 0.3);
   background: var(--brand-soft);
@@ -3172,6 +3177,12 @@ button.mention-locate {
 
 .mention-context {
   margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.mention-skip-reason {
+  margin: 6px 0 0;
   color: var(--text-muted);
   font-size: 12px;
 }

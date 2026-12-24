@@ -163,7 +163,7 @@ test("筛选条按提及条目计数并只保留选中状态的提及", async ()
   assert.equal(bar.hidden, false);
   assert.deepEqual(
     chips(window).map((item) => item.textContent),
-    ["全部 4", "草稿 1", "已整理 1", "已归档 1"],
+    ["全部 4", "草稿 1", "已整理 1", "已归档 1", "不可复用 0"],
   );
   assert.ok(chip(window, "全部").classList.contains("active"));
   assert.equal(chip(window, "全部").getAttribute("aria-pressed"), "true");
@@ -199,7 +199,7 @@ test("筛选结果为空时显示空态并可查看全部重置", async () => {
   const window = await mount(post);
   assert.deepEqual(
     chips(window).map((item) => item.textContent),
-    ["全部 2", "草稿 1", "已整理 0", "已归档 0"],
+    ["全部 2", "草稿 1", "已整理 0", "已归档 0", "不可复用 0"],
   );
 
   chip(window, "已整理").click();
@@ -236,4 +236,51 @@ test("没有提及时不显示筛选条", async () => {
     window.document.getElementById("mention-status-filter").hidden,
     true,
   );
+});
+
+test("不可复用提及显示徽章与原因并计入不可复用筛选", async () => {
+  const post = buildPost([
+    {
+      id: 1,
+      seq: 1,
+      raw_text: "什么是 AQS？",
+      kp_id: 101,
+      kp_front: "AQS 是什么",
+      kp_status: "draft",
+      mention_count: 1,
+    },
+    {
+      id: 2,
+      seq: 2,
+      raw_text: "请介绍你的实习经历。",
+      status: "skipped",
+      skip_reason: "personal",
+      skip_detail: "候选人个人经历",
+    },
+  ]);
+  const window = await mount(post);
+  assert.deepEqual(
+    chips(window).map((item) => item.textContent),
+    ["全部 2", "草稿 1", "已整理 0", "已归档 0", "不可复用 1"],
+  );
+  const skippedCard = window.document.querySelector(
+    '.mention-card[data-mention-id="2"]',
+  );
+  assert.equal(skippedCard.dataset.cardStatus, "skipped");
+  const badge = skippedCard.querySelector(".mention-status");
+  assert.ok(badge);
+  assert.equal(badge.textContent, "不可复用");
+  assert.ok(badge.classList.contains("skipped"));
+  assert.equal(
+    skippedCard.querySelector(".mention-skip-reason").textContent,
+    "不可复用原因：个人经历 · 候选人个人经历",
+  );
+  const meta = window.document.getElementById("post-meta").textContent;
+  assert.ok(meta.includes("1 个问题"));
+  assert.ok(meta.includes("1 条不可复用"));
+
+  chip(window, "不可复用").click();
+  assert.deepEqual(visibleIds(window), ["2"]);
+  chip(window, "草稿").click();
+  assert.deepEqual(visibleIds(window), ["1"]);
 });

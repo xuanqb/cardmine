@@ -19,7 +19,7 @@ from cardmine.collect.chunk import (  # noqa: E402
     ChunkLimitError,
     build_extract_chunks,
 )
-from cardmine.collect.extract import extract_mentions  # noqa: E402
+from cardmine.collect.extract import extract_mentions, normalize_mentions  # noqa: E402
 from cardmine.collect.merge import Merger  # noqa: E402
 from cardmine.collect.service import (  # noqa: E402
     FetchReport,
@@ -154,9 +154,70 @@ class ChunkSplitterTest(unittest.TestCase):
         self.assertEqual(items[0]["unit_no"], 0)
         self.assertEqual(
             set(items[0].keys()),
-            {"question", "raw_question", "context", "module", "unit_no"},
+            {"question", "raw_question", "context", "module", "unit_no", "reusable"},
         )
+        self.assertTrue(items[0]["reusable"])
         self.assertEqual(items[0]["raw_question"], "问题 13 是什么？")
+
+    def test_normalize_mentions_marks_non_reusable_and_defaults_missing_flag(self):
+        legacy = normalize_mentions(
+            {
+                "mentions": [
+                    {
+                        "raw_question": "问题 1 是什么？",
+                        "atomic_questions": ["问题 1 是什么？"],
+                        "context": "",
+                        "module": "Backend/Java",
+                    }
+                ]
+            }
+        )
+        self.assertTrue(legacy[0]["reusable"])
+        self.assertNotIn("skip_reason", legacy[0])
+
+        skipped = normalize_mentions(
+            {
+                "mentions": [
+                    {
+                        "raw_question": "请介绍你的实习经历。",
+                        "atomic_questions": ["请介绍你的实习经历。", "还拆了一条？"],
+                        "context": "",
+                        "module": "Backend/非技术问题",
+                        "reusable": False,
+                        "skip_reason": "personal",
+                        "skip_detail": "候选人个人经历",
+                    },
+                    {
+                        "raw_question": "这个 200ms 是 P95 吗？",
+                        "atomic_questions": ["这个 200ms 是 P95 吗？"],
+                        "context": "接口从 2s 降到 200ms",
+                        "module": "Backend/MySQL",
+                        "reusable": False,
+                        "skip_reason": "unknown",
+                        "skip_detail": "",
+                    },
+                    {
+                        "raw_question": "什么是 AQS？",
+                        "atomic_questions": ["AQS 的原理是什么？"],
+                        "context": "",
+                        "module": "Backend/Java并发",
+                        "reusable": True,
+                        "skip_reason": "personal",
+                        "skip_detail": "应忽略",
+                    },
+                ]
+            }
+        )
+        self.assertEqual(len(skipped), 3)
+        self.assertFalse(skipped[0]["reusable"])
+        self.assertEqual(skipped[0]["skip_reason"], "personal")
+        self.assertEqual(skipped[0]["skip_detail"], "候选人个人经历")
+        self.assertEqual(skipped[0]["question"], "请介绍你的实习经历。")
+        self.assertEqual(skipped[1]["skip_reason"], "other")
+        self.assertIsNone(skipped[1]["skip_detail"])
+        self.assertTrue(skipped[2]["reusable"])
+        self.assertNotIn("skip_reason", skipped[2])
+        self.assertNotIn("skip_detail", skipped[2])
 
 
 class CheckpointAndUnitNoTest(unittest.TestCase):

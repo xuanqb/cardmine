@@ -7,18 +7,25 @@ from ..importer.textfmt import normalize_front
 from .chunk import MAX_INPUT_CHARS, ExtractChunkSpec
 
 MAX_ATOMIC_PER_MENTION = 6
+SKIP_REASONS = ("personal", "project", "scenario", "other")
 
-SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇面经正文（或切分片段）与已有模块列表，请抽取其中具备复习价值的面试问题，并做「原话 → 原子考点」两层输出。
+SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇面经正文（或切分片段）与已有模块列表，请抽取其中的面试问题并判断是否可复用，同时做「原话 → 原子考点」两层输出。
 
 规则：
-1. 只抽取面试官考察的专业问题、算法题或有参考价值的非技术面问题；过滤以下无沉淀价值内容：
+1. 只抽取面试官考察的专业问题、算法题或有参考价值的非技术面问题；以下无沉淀价值内容直接过滤、不输出：
    - 抒情、致谢、自述、公司评价；
    - 琐碎寒暄与个人基本情况确认（如几年级、课程分数、团队有几人、一周实习几天、开始写题、会不会写代码、反问环节等）；
    - 脱离原文就无法理解的残缺指代追问（禁止产出「上述查询」「这个事情」「你的队列」等无主语问题；若能补全上下文前提则合并进所属主问题，否则忽略）。
-2. 两层输出（先留原话，再拆原子题）：
+2. 可复用判定（对每个 mention 项）：
+   - 不可复用提问指脱离具体候选人、具体项目或具体面试场景就没有标准答案的问题，包括个人经历类问题（自我介绍、实习/项目经历、求职动机、职业规划、期望薪资、学校课程等）、简历项目细节追问（某个具体项目的业务、架构、实现细节）与强场景数字绑定追问（依赖原文特定数字或场景前提的追问）。
+   - 不可复用提问仍要输出，但 reusable=false，skip_reason 从 personal / project / scenario / other 中选一个，skip_detail 用一句话说明原因；此时 atomic_questions 只输出 1 条规范化问题、不再拆分。
+   - 其余问题 reusable=true，skip_reason 与 skip_detail 输出空字符串。
+   - 同一条原话里既有可复用考点又有不可复用追问时，拆成两条 mention 分别输出。
+   - 不确定时一律 reusable=true（宁可漏拦，不可误杀）。
+3. 两层输出（先留原话，再拆原子题）：
    - raw_question：保留该处提问的完整原话或连贯追问（改写为通顺句式，保留完整语境，不要编造原文没有的信息）。
    - atomic_questions：基于 raw_question 做指代消解与主语补全后，拆出 1–6 条**自包含、可独立作为一张闪卡**的原子问句。禁止出现「它 / 上述 / 这种情况」等未补全代词。
-3. 拆分边界（用以下两条客观测试，严禁凭「能否一口气背完」打包）：
+4. 拆分边界（用以下两条客观测试，严禁凭「能否一口气背完」打包）：
    - 测试 A（考点维度正交）：按 5 个正交考察维度划分——
      (1) 概念与用途（是什么 / 解决什么问题 / 适用场景）
      (2) 原理与实现（底层数据结构 / 执行流程 / 源码机制）
@@ -34,13 +41,13 @@ SYSTEM_PROMPT = """你是一名面经题库整理助手。用户会给出一篇�
    - 特殊情况：
      * 对比题（「A 和 B 有什么区别」）保持 1 条；多版本演进对比（如 HTTP/1.0、1.1、2）优先按相邻演进增量拆（HTTP/1.1 相比 1.0、HTTP/2 相比 1.1），仅问两版本对比时保持 1 条。
      * 算法题及其复杂度要求保持 1 条。
-4. context 仅在问题脱离原文会产生歧义（如依赖前文场景、代词或具体参数）时摘录精简语境（限 50 字以内）；独立概念题置为空字符串。
-5. module 优先从给定模块列表中选择最合适的路径；确实没有合适模块时，只能在「目标组」内新建子路径，且必须以目标组路径开头，禁止创建新的顶层模块或跨组。路径最多 3 级，用 / 分隔，例如 <目标组路径>/AI应用/大模型应用。
-6. 若输入包含 <context_readonly> 与 <target> 标签，只从 <target> 中抽取问题；<context_readonly> 仅用于补全代词指代或场景前提，严禁抽取其中的题目。
-7. 当前片段内语义相同的原子问题只输出一次，不要把同一句话改写成两条近义问法。
+5. context 仅在问题脱离原文会产生歧义（如依赖前文场景、代词或具体参数）时摘录精简语境（限 50 字以内）；独立概念题置为空字符串。
+6. module 优先从给定模块列表中选择最合适的路径；确实没有合适模块时，只能在「目标组」内新建子路径，且必须以目标组路径开头，禁止创建新的顶层模块或跨组。路径最多 3 级，用 / 分隔，例如 <目标组路径>/AI应用/大模型应用。
+7. 若输入包含 <context_readonly> 与 <target> 标签，只从 <target> 中抽取问题；<context_readonly> 仅用于补全代词指代或场景前提，严禁抽取其中的题目。
+8. 当前片段内语义相同的原子问题只输出一次，不要把同一句话改写成两条近义问法。
 
 只输出 JSON，格式：
-{"mentions":[{"raw_question":"...","atomic_questions":["..."],"context":"","module":"<目标组路径>/MySQL"}]}"""
+{"mentions":[{"raw_question":"...","atomic_questions":["..."],"context":"","module":"<目标组路径>/MySQL","reusable":true,"skip_reason":"","skip_detail":""}]}"""
 
 EXTRACT_SCHEMA = {
     "type": "object",
@@ -57,12 +64,21 @@ EXTRACT_SCHEMA = {
                     },
                     "context": {"type": ["string", "null"]},
                     "module": {"type": "string"},
+                    "reusable": {"type": "boolean"},
+                    "skip_reason": {
+                        "type": "string",
+                        "enum": ["", *SKIP_REASONS],
+                    },
+                    "skip_detail": {"type": "string"},
                 },
                 "required": [
                     "raw_question",
                     "atomic_questions",
                     "context",
                     "module",
+                    "reusable",
+                    "skip_reason",
+                    "skip_detail",
                 ],
                 "additionalProperties": False,
             },
@@ -122,7 +138,16 @@ def normalize_mentions(payload: dict, unit_no: int = 0) -> list[dict]:
         ).strip()[:500]
         context = str(item.get("context") or "").strip()[:300] or None
         module = _sanitize_module(item.get("module"))
+        reusable = item.get("reusable") is not False
+        skip_reason = None
+        skip_detail = None
+        if not reusable:
+            raw_reason = str(item.get("skip_reason") or "").strip().lower()
+            skip_reason = raw_reason if raw_reason in SKIP_REASONS else "other"
+            skip_detail = str(item.get("skip_detail") or "").strip()[:200] or None
         atomics = _extract_atomics(item, raw_question)
+        if not reusable:
+            atomics = atomics[:1]
         if not atomics:
             continue
         # 若 raw_question 为空（异常输出），用首条原子问句兜底
@@ -132,15 +157,18 @@ def normalize_mentions(payload: dict, unit_no: int = 0) -> list[dict]:
             if key in seen:
                 continue
             seen.add(key)
-            mentions.append(
-                {
-                    "question": atomic,
-                    "raw_question": raw_text,
-                    "context": context,
-                    "module": module,
-                    "unit_no": int(unit_no or 0),
-                }
-            )
+            entry = {
+                "question": atomic,
+                "raw_question": raw_text,
+                "context": context,
+                "module": module,
+                "unit_no": int(unit_no or 0),
+                "reusable": reusable,
+            }
+            if not reusable:
+                entry["skip_reason"] = skip_reason
+                entry["skip_detail"] = skip_detail
+            mentions.append(entry)
     return mentions
 
 

@@ -360,6 +360,76 @@ class AlignAndRelationsIntegrationTest(unittest.TestCase):
             )
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM kp_alias").fetchone()[0], 0)
 
+    def test_store_mentions_keeps_non_reusable_as_skipped_unattached_mention(self):
+        with closing(db.connect()) as conn, conn:
+            group = conn.execute("SELECT * FROM module WHERE id = ?", (self.gid,)).fetchone()
+            raw = "请介绍你的实习经历，另外 Redis 持久化有哪些方式？"
+            q_keep = "Redis 持久化有哪些方式？"
+            client = _AlignFakeClient({q_keep: _unit_vec(1.0, 0.0)})
+            merger = Merger(conn, client, self._settings())
+            report = FetchReport()
+            skipped_item = {
+                "unit_no": 0,
+                "raw_question": raw,
+                "question": "请介绍你的实习经历。",
+                "module": None,
+                "context": None,
+                "reusable": False,
+                "skip_reason": "personal",
+                "skip_detail": "候选人个人经历",
+            }
+            kept_item = {
+                "unit_no": 0,
+                "raw_question": raw,
+                "question": q_keep,
+                "module": None,
+                "context": None,
+                "reusable": True,
+            }
+            items = _store_mentions(
+                conn, merger, self.post_id, group, self.gid, [skipped_item, kept_item], report
+            )
+            self.assertEqual([item["action"] for item in items], ["created"])
+            self.assertEqual(report.skipped, 1)
+            self.assertEqual(report.mentions, 1)
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM knowledge_point").fetchone()[0], 1
+            )
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM dup_candidate").fetchone()[0], 0)
+            rows = conn.execute(
+                "SELECT raw_text, kp_id, status, skip_reason, skip_detail FROM mention "
+                "WHERE post_id = ? ORDER BY status",
+                (self.post_id,),
+            ).fetchall()
+            self.assertEqual(len(rows), 2)
+            skipped_row = next(row for row in rows if row["status"] == "skipped")
+            self.assertIsNone(skipped_row["kp_id"])
+            self.assertEqual(skipped_row["raw_text"], raw)
+            self.assertEqual(skipped_row["skip_reason"], "personal")
+            self.assertEqual(skipped_row["skip_detail"], "候选人个人经历")
+            attached_row = next(row for row in rows if row["status"] == "attached")
+            self.assertIsNotNone(attached_row["kp_id"])
+
+            # 重跑同一篇时跳过提及按 (post_id, unit_no, raw_text) 原地更新，不重复插入
+            conn.execute("DELETE FROM mention WHERE post_id = ? AND status = 'attached'", (self.post_id,))
+            conn.commit()
+            _store_mentions(
+                conn,
+                merger,
+                self.post_id,
+                group,
+                self.gid,
+                [{**skipped_item, "skip_reason": "project", "skip_detail": "改为项目追问"}],
+                report,
+            )
+            skipped_rows = conn.execute(
+                "SELECT skip_reason, skip_detail FROM mention WHERE post_id = ? AND status = 'skipped'",
+                (self.post_id,),
+            ).fetchall()
+            self.assertEqual(len(skipped_rows), 1)
+            self.assertEqual(skipped_rows[0]["skip_reason"], "project")
+            self.assertEqual(skipped_rows[0]["skip_detail"], "改为项目追问")
+
     def test_store_mentions_skips_same_raw_new_siblings_but_keeps_existing_card(self):
         with closing(db.connect()) as conn, conn:
             group = conn.execute("SELECT * FROM module WHERE id = ?", (self.gid,)).fetchone()

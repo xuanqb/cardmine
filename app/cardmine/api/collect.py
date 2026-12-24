@@ -53,7 +53,7 @@ FEED_SELECT = (
     "SELECT f.*, m.name AS group_name, m.path AS group_path, "
     "(SELECT COUNT(*) FROM post p WHERE p.feed_id = f.id) AS posts, "
     "(SELECT COUNT(*) FROM mention me JOIN post p ON p.id = me.post_id "
-    " WHERE p.feed_id = f.id) AS mentions "
+    " WHERE p.feed_id = f.id AND me.status != 'skipped') AS mentions "
     "FROM feed f LEFT JOIN module m ON m.id = f.group_id "
 )
 
@@ -235,8 +235,8 @@ def list_posts(
             f"""
             SELECT p.id, p.title, p.author, p.url, p.fetched_at, p.ai_status,
                    f.name AS feed_name,
-                   (SELECT COUNT(DISTINCT m.unit_no || char(0) || m.raw_text)
-                    FROM mention m WHERE m.post_id = p.id) AS mentions
+                    (SELECT COUNT(DISTINCT m.unit_no || char(0) || m.raw_text)
+                     FROM mention m WHERE m.post_id = p.id AND m.status != 'skipped') AS mentions
             FROM post p JOIN feed f ON f.id = p.feed_id
             {where}
             ORDER BY p.id DESC LIMIT ? OFFSET ?
@@ -280,7 +280,8 @@ def get_post(post_id: int) -> dict:
         mentions = conn.execute(
             """
             SELECT m.id, m.seq, m.raw_text, m.context_md,
-                   m.status, kp.id AS kp_id, kp.front_md AS kp_front,
+                   m.status, m.skip_reason, m.skip_detail,
+                   kp.id AS kp_id, kp.front_md AS kp_front,
                    kp.status AS kp_status,
                    CASE
                        WHEN kp.id IS NOT NULL THEN (

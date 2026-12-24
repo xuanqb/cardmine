@@ -18,6 +18,7 @@ from ..importer.textfmt import normalize_front
 from .chunk import ChunkLimitError, MAX_INPUT_CHARS, build_extract_chunks
 from .clean import clean_post
 from .extract import extract_mentions
+from .skipped import store_skipped_mention
 from .merge import Merger, drop_vectors, ensure_module
 from .rss import FeedError, fetch_feed
 
@@ -40,6 +41,7 @@ class FetchReport:
     new_posts: int = 0
     processed_posts: int = 0
     mentions: int = 0
+    skipped: int = 0
     attached: int = 0
     created: int = 0
     candidates: int = 0
@@ -420,6 +422,9 @@ def _store_mentions(
             seq_by_raw[seq_key] = next_seq
             next_seq += 1
         seq = seq_by_raw[seq_key]
+        if not item.get("reusable", True):
+            store_skipped_mention(conn, post_id, unit_no, seq, raw_text, item, report)
+            continue
         module_id = (
             ensure_module(conn, item["module"], "ai", group) if item["module"] else None
         )
@@ -431,7 +436,8 @@ def _store_mentions(
             mention_id = failed_mention_id
         else:
             existing_unattached = conn.execute(
-                "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? AND raw_text = ? AND kp_id IS NULL",
+                "SELECT id FROM mention WHERE post_id = ? AND unit_no = ? AND raw_text = ? "
+                "AND kp_id IS NULL AND status != 'skipped'",
                 (post_id, unit_no, raw_text),
             ).fetchone()
             if existing_unattached is not None:
