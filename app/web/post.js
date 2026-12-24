@@ -14,6 +14,7 @@ const FILTER_OPTIONS = [
   { key: "archived", label: "已归档" },
   { key: "skipped", label: "不可复用" },
 ];
+const FILTER_KEYS = new Set(FILTER_OPTIONS.map((option) => option.key));
 
 const SKIP_REASON_LABELS = {
   personal: "个人经历",
@@ -32,8 +33,29 @@ let toastTimer = null;
 let markdown = null;
 const mentionMap = new Map();
 let activeMentionId = null;
-let statusFilter = "all";
 let filterEmpty = null;
+
+function readStatusFilter() {
+  const value = new URLSearchParams(window.location.search).get("status");
+  return FILTER_KEYS.has(value) ? value : "all";
+}
+
+let statusFilter = readStatusFilter();
+
+function persistStatusFilter() {
+  const params = new URLSearchParams(window.location.search);
+  if (statusFilter === "all") {
+    params.delete("status");
+  } else {
+    params.set("status", statusFilter);
+  }
+  const query = params.toString();
+  window.history.replaceState(
+    null,
+    "",
+    `${window.location.pathname}${query ? `?${query}` : ""}`,
+  );
+}
 
 function showToast(message, isError = false) {
   toast.textContent = message;
@@ -381,6 +403,7 @@ function renderStatusFilter(mentions) {
     chip.addEventListener("click", () => {
       if (statusFilter === option.key) return;
       statusFilter = option.key;
+      persistStatusFilter();
       applyStatusFilter();
     });
     filterBar.append(chip);
@@ -410,6 +433,7 @@ function applyStatusFilter() {
 
 function resetStatusFilter() {
   statusFilter = "all";
+  persistStatusFilter();
   applyStatusFilter();
 }
 
@@ -553,14 +577,16 @@ function renderMentions(mentions) {
 function locateFromQuery(mentions) {
   const params = new URLSearchParams(window.location.search);
   const mentionId = params.get("mention");
-  if (mentionId && mentionMap.has(mentionId)) {
+  const mentionEntry = mentionMap.get(mentionId);
+  if (mentionEntry && !mentionEntry.card.hidden) {
     requestAnimationFrame(() => activateMention(mentionId, "both", "auto"));
     return;
   }
   const kpId = params.get("kp");
   if (kpId) {
     const matched = mentions.find((item) => String(item.kp_id) === kpId);
-    if (matched) {
+    const matchedEntry = matched && mentionMap.get(String(matched.id));
+    if (matchedEntry && !matchedEntry.card.hidden) {
       requestAnimationFrame(() => activateMention(matched.id, "both", "auto"));
     }
   }

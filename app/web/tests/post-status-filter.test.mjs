@@ -284,3 +284,57 @@ test("不可复用提及显示徽章与原因并计入不可复用筛选", async
   chip(window, "草稿").click();
   assert.deepEqual(visibleIds(window), ["1"]);
 });
+
+test("从地址栏恢复筛选状态并保留定位参数", async () => {
+  const window = await mount(samplePost(), "?status=archived&mention=1&kp=101");
+  assert.deepEqual(visibleIds(window), ["3"]);
+  assert.ok(chip(window, "已归档").classList.contains("active"));
+  const params = new URLSearchParams(window.location.search);
+  assert.equal(params.get("status"), "archived");
+  assert.equal(params.get("mention"), "1");
+  assert.equal(params.get("kp"), "101");
+});
+
+test("切换筛选时同步地址栏，回到全部时移除 status", async () => {
+  const window = await mount(samplePost(), "?mention=1");
+  chip(window, "草稿").click();
+  let params = new URLSearchParams(window.location.search);
+  assert.equal(params.get("status"), "draft");
+  assert.equal(params.get("mention"), "1");
+
+  chip(window, "全部").click();
+  params = new URLSearchParams(window.location.search);
+  assert.equal(params.get("status"), null);
+  assert.equal(params.get("mention"), "1");
+  assert.deepEqual(visibleIds(window), ["1", "2", "3", "4"]);
+});
+
+test("空态查看全部会清除地址栏筛选状态", async () => {
+  const window = await mount(samplePost(), "?status=skipped");
+  assert.deepEqual(visibleIds(window), []);
+  const empty = window.document.querySelector(".mention-filter-empty");
+  assert.equal(empty.hidden, false);
+
+  empty.querySelector("button").click();
+  assert.deepEqual(visibleIds(window), ["1", "2", "3", "4"]);
+  assert.equal(new URLSearchParams(window.location.search).get("status"), null);
+});
+
+test("地址栏中的失效筛选值回退到全部", async () => {
+  const window = await mount(samplePost(), "?status=bogus");
+  assert.deepEqual(visibleIds(window), ["1", "2", "3", "4"]);
+  assert.ok(chip(window, "全部").classList.contains("active"));
+});
+
+test("定位目标被筛选隐藏时不激活隐藏提及", async () => {
+  const window = await mount(samplePost(), "?status=archived&mention=1");
+  const hiddenCard = window.document.querySelector(
+    '.mention-card[data-mention-id="1"]',
+  );
+  assert.equal(hiddenCard.hidden, true);
+  assert.equal(hiddenCard.classList.contains("is-active"), false);
+  const segment = window.document.querySelector(
+    '.clean-segment[data-mention-id="1"]',
+  );
+  assert.equal(segment.classList.contains("is-active"), false);
+});
