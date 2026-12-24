@@ -33,6 +33,7 @@ async function mount(post, query = "", options = {}) {
       <div id="toast" hidden></div>
       <h2 id="post-title"></h2>
       <p id="post-meta"></p>
+      <div id="mention-status-filter" hidden></div>
       <div id="mention-list"></div>
       <article id="clean-body"></article>
     </body></html>`,
@@ -57,6 +58,12 @@ async function mount(post, query = "", options = {}) {
       return post;
     },
     formatTime: () => "刚刚",
+    statusMeta: (status) =>
+      ({
+        draft: { label: "草稿", className: "draft" },
+        ready: { label: "已整理", className: "ready" },
+        archived: { label: "已归档", className: "archived" },
+      })[status] || { label: status, className: "" },
   };
   window.eval(markdownSource);
   window.eval(postSource);
@@ -224,8 +231,5 @@ test("手动导入面经显示删除按钮且取消确认不发请求", async ()
   assert.ok(delBtn);
   delBtn.click();
   await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(
-    calls.filter((c) => c.method === "DELETE").length,
-    0,
-  );
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 0);
 });

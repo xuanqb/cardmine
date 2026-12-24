@@ -3182,6 +3182,23 @@ button.mention-locate {
   font-size: 12px;
 }
 
+.mention-status-filter {
+  margin-top: 12px;
+}
+
+.mention-filter-empty {
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.mention-filter-empty p {
+  margin: 0 0 8px;
+}
+
 .ai-notice {
   margin: 12px 0;
   padding: 12px 14px;

@@ -4,6 +4,15 @@ const postId = Number(window.location.pathname.split("/").pop());
 const toast = document.getElementById("toast");
 const mentionList = document.getElementById("mention-list");
 const cleanBody = document.getElementById("clean-body");
+const filterBar = document.getElementById("mention-status-filter");
+
+const STATUS_VALUES = new Set(["draft", "ready", "archived"]);
+const FILTER_OPTIONS = [
+  { key: "all", label: "全部" },
+  { key: "draft", label: "草稿" },
+  { key: "ready", label: "已整理" },
+  { key: "archived", label: "已归档" },
+];
 
 const AI_NOTICE = {
   failed: "切题失败，仍在自动重试",
@@ -15,6 +24,8 @@ let toastTimer = null;
 let markdown = null;
 const mentionMap = new Map();
 let activeMentionId = null;
+let statusFilter = "all";
+let filterEmpty = null;
 
 function showToast(message, isError = false) {
   toast.textContent = message;
@@ -323,9 +334,70 @@ function renderMeta(post) {
   document.getElementById("post-meta").textContent = meta.join(" · ");
 }
 
+function mentionStatusKey(mention) {
+  return mention.kp_id && STATUS_VALUES.has(mention.kp_status)
+    ? mention.kp_status
+    : "unlinked";
+}
+
+function renderStatusFilter(mentions) {
+  if (!filterBar) return;
+  filterBar.replaceChildren();
+  if (!mentions.length) {
+    filterBar.hidden = true;
+    return;
+  }
+  filterBar.hidden = false;
+  const counts = { all: mentions.length, draft: 0, ready: 0, archived: 0 };
+  for (const mention of mentions) {
+    const key = mentionStatusKey(mention);
+    if (key !== "unlinked") counts[key] += 1;
+  }
+  for (const option of FILTER_OPTIONS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.dataset.status = option.key === "all" ? "" : option.key;
+    chip.textContent = `${option.label} ${counts[option.key]}`;
+    chip.addEventListener("click", () => {
+      if (statusFilter === option.key) return;
+      statusFilter = option.key;
+      applyStatusFilter();
+    });
+    filterBar.append(chip);
+  }
+}
+
+function applyStatusFilter() {
+  for (const chip of filterBar ? filterBar.querySelectorAll(".chip") : []) {
+    const key = chip.dataset.status || "all";
+    const active = key === statusFilter;
+    chip.classList.toggle("active", active);
+    chip.setAttribute("aria-pressed", String(active));
+  }
+  let visible = 0;
+  for (const [id, entry] of mentionMap.entries()) {
+    const show = statusFilter === "all" || entry.status === statusFilter;
+    entry.card.hidden = !show;
+    if (show) visible += 1;
+    if (!show && activeMentionId === id) {
+      entry.card.classList.remove("is-active");
+      if (entry.seg) entry.seg.classList.remove("is-active");
+      activeMentionId = null;
+    }
+  }
+  if (filterEmpty) filterEmpty.hidden = visible > 0;
+}
+
+function resetStatusFilter() {
+  statusFilter = "all";
+  applyStatusFilter();
+}
+
 function renderMentions(mentions) {
   mentionMap.clear();
   mentionList.replaceChildren();
+  filterEmpty = null;
   if (!mentions.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
@@ -336,9 +408,11 @@ function renderMentions(mentions) {
 
   mentions.forEach((mention, idx) => {
     const seq = mention.seq || idx + 1;
+    const statusKey = mentionStatusKey(mention);
     const card = document.createElement("article");
     card.className = "mention-card";
     card.dataset.mentionId = String(mention.id);
+    card.dataset.cardStatus = statusKey;
 
     const head = document.createElement("div");
     head.className = "mention-head";
@@ -361,6 +435,13 @@ function renderMentions(mentions) {
 
     const badges = document.createElement("div");
     badges.className = "mention-badges";
+    if (statusKey !== "unlinked") {
+      const status = window.cm.statusMeta(mention.kp_status);
+      const statusBadge = document.createElement("span");
+      statusBadge.className = `badge mention-status ${status.className}`;
+      statusBadge.textContent = status.label;
+      badges.append(statusBadge);
+    }
     const count = Number(mention.mention_count);
     if (mention.kp_id && Number.isFinite(count) && count > 0) {
       const countBadge = document.createElement("span");
@@ -411,9 +492,27 @@ function renderMentions(mentions) {
       activateMention(mention.id, "right");
     });
 
-    mentionMap.set(String(mention.id), { card, seg: null, locateBtn });
+    mentionMap.set(String(mention.id), {
+      card,
+      seg: null,
+      locateBtn,
+      status: statusKey,
+    });
     mentionList.append(card);
   });
+
+  filterEmpty = document.createElement("div");
+  filterEmpty.className = "mention-filter-empty";
+  filterEmpty.hidden = true;
+  const emptyText = document.createElement("p");
+  emptyText.textContent = "没有该状态的提及。";
+  const resetBtn = document.createElement("button");
+  resetBtn.type = "button";
+  resetBtn.className = "ghost";
+  resetBtn.textContent = "查看全部";
+  resetBtn.addEventListener("click", resetStatusFilter);
+  filterEmpty.append(emptyText, resetBtn);
+  mentionList.append(filterEmpty);
 }
 
 function locateFromQuery(mentions) {
@@ -570,6 +669,8 @@ async function init() {
     renderMeta(post);
     renderAiNotice(post);
     renderMentions(post.mentions);
+    renderStatusFilter(post.mentions || []);
+    applyStatusFilter();
     const segments = renderMarkdown(post.clean_md);
     linkMentions(post.mentions || [], segments);
     locateFromQuery(post.mentions || []);
