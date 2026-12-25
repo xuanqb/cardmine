@@ -14,14 +14,27 @@ router = APIRouter(prefix="/api", tags=["cards"])
 @router.get("/cards/{card_id}/similar")
 def get_similar_cards(
     card_id: int,
-    threshold: float = Query(similar.DEFAULT_THRESHOLD, ge=0.0, le=1.0),
+    threshold: float | None = Query(None, ge=0.0, le=1.0),
     limit: int = Query(similar.DEFAULT_LIMIT, ge=1, le=similar.MAX_LIMIT),
     status: str | None = Query(None),
 ) -> dict:
     settings = load_settings()
+    if threshold is None:
+        raw_threshold = settings.get("similar_threshold")
+        effective_threshold = (
+            similar.DEFAULT_THRESHOLD
+            if raw_threshold is None
+            else float(raw_threshold)
+        )
+    else:
+        effective_threshold = threshold
     try:
         return similar.find_similar_cards(
-            card_id, settings, threshold=threshold, limit=limit, status=status
+            card_id,
+            settings,
+            threshold=effective_threshold,
+            limit=limit,
+            status=status,
         )
     except similar.SimilarError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc

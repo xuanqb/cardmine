@@ -635,6 +635,60 @@ class SimilarCardTest(unittest.TestCase):
             self.assertEqual(resp.status_code, 400)
             self.assertIn("不支持的相似卡默认状态", resp.json()["detail"])
 
+    def test_similar_threshold_setting_and_override(self):
+        with closing(db.connect()) as conn, conn:
+            g1 = self._insert_group(conn, "后端", "后端")
+            q_id = self._insert_card(
+                conn, "查询题", "", g1, status="ready", front_vec=[1.0, 0.0, 0.0, 0.0]
+            )
+            hit_id = self._insert_card(
+                conn, "中等相似题", "答案", g1, status="ready", front_vec=[0.7, 0.71414284, 0.0, 0.0]
+            )
+
+        client = TestClient(app)
+        self.assertEqual(client.get("/api/settings").json()["similar_threshold"], 0.65)
+
+        with mock.patch(
+            "cardmine.api.card_similar.load_settings",
+            wraps=lambda: {
+                **_fake_settings(embedding_configured=False, dim=4),
+                "similar_threshold": client.get("/api/settings").json()["similar_threshold"],
+            },
+        ):
+            # 默认阈值 0.65 下命中 0.70 相似度卡片
+            default_resp = client.get(f"/api/cards/{q_id}/similar")
+            self.assertEqual(default_resp.status_code, 200)
+            self.assertEqual(default_resp.json()["threshold"], 0.65)
+            self.assertEqual([item["id"] for item in default_resp.json()["items"]], [hit_id])
+
+            # 提高设置阈值至 0.80 后，省略参数时应按 0.80 过滤
+            updated = client.put("/api/settings", json={"similar_threshold": 0.8})
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(updated.json()["similar_threshold"], 0.8)
+
+            high_resp = client.get(f"/api/cards/{q_id}/similar")
+            self.assertEqual(high_resp.status_code, 200)
+            self.assertEqual(high_resp.json()["threshold"], 0.8)
+            self.assertEqual(high_resp.json()["items"], [])
+
+            # 查询参数显式传入 threshold 时应覆盖设置值
+            override_resp = client.get(f"/api/cards/{q_id}/similar?threshold=0.6")
+            self.assertEqual(override_resp.status_code, 200)
+            self.assertEqual(override_resp.json()["threshold"], 0.6)
+            self.assertEqual([item["id"] for item in override_resp.json()["items"]], [hit_id])
+
+            # 边界值 0.0 应正常生效（不能被 falsy 逻辑回退到 0.65）
+            zero_saved = client.put("/api/settings", json={"similar_threshold": 0.0})
+            self.assertEqual(zero_saved.status_code, 200)
+            self.assertEqual(zero_saved.json()["similar_threshold"], 0.0)
+            zero_resp = client.get(f"/api/cards/{q_id}/similar")
+            self.assertEqual(zero_resp.status_code, 200)
+            self.assertEqual(zero_resp.json()["threshold"], 0.0)
+
+        for bad in (-0.01, 1.01):
+            resp = client.put("/api/settings", json={"similar_threshold": bad})
+            self.assertEqual(resp.status_code, 422)
+
     def test_find_similar_supports_load_more_and_exact_has_more(self):
         with closing(db.connect()) as conn, conn:
             g1 = self._insert_group(conn, "后端", "后端")

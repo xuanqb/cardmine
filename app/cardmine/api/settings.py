@@ -32,6 +32,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "dup_low_threshold": 0.82,
     "dup_vector_threshold": 0.92,
     "similar_default_status": "ready",
+    "similar_threshold": 0.65,
     "anki_model": "Basic",
     "anki_sync_enabled": True,
     "anki_conflict_guard": True,
@@ -61,6 +62,7 @@ class SettingsIn(BaseModel):
     dup_low_threshold: float | None = Field(None, ge=0, le=1)
     dup_vector_threshold: float | None = Field(None, ge=0, le=1)
     similar_default_status: str | None = None
+    similar_threshold: float | None = Field(None, ge=0, le=1)
     anki_model: str | None = None
     anki_sync_enabled: bool | None = None
     anki_conflict_guard: bool | None = None
