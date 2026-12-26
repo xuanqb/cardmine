@@ -1,4 +1,5 @@
 import { createMessageElement } from "./chat-message.js";
+import { createModelController } from "./chat-models.js";
 import {
   createNotificationTracker,
   requestAIPermission,
@@ -26,6 +27,7 @@ const aiThreadStale = document.getElementById("ai-thread-stale");
 const aiMessages = document.getElementById("ai-messages");
 const aiComposer = document.getElementById("ai-composer");
 const aiInput = document.getElementById("ai-input");
+const aiModelSelect = document.getElementById("ai-model-select");
 const aiSend = document.getElementById("ai-send");
 const aiStop = document.getElementById("ai-stop");
 
@@ -45,6 +47,7 @@ let editorHandlers = {
   setBack: () => {},
 };
 let notifyTracker = null;
+let modelCtrl = null;
 
 function readRememberedThreadId() {
   return readStoredThreadId(THREAD_STORAGE_KEY);
@@ -142,6 +145,7 @@ export function renderAI() {
   aiThreadSelect.disabled = !aiThreads.length;
   aiInput.disabled = busy;
   aiSend.disabled = busy;
+  modelCtrl?.setDisabled(busy);
   aiStop.hidden = generatingThreadId === null;
   aiStop.disabled = aiStopping;
   if (viewingRunning || aiRequestPending) {
@@ -263,7 +267,7 @@ function removeEmptyHint() {
   if (empty) empty.remove();
 }
 
-function ensureStreamingBubble(messageId) {
+function ensureStreamingBubble(messageId, modelLabel = null) {
   if (messageId) {
     const existing = aiMessages.querySelector(
       `article.ai-message.assistant[data-message-id="${messageId}"] .ai-message-body`,
@@ -276,6 +280,7 @@ function ensureStreamingBubble(messageId) {
     role: "assistant",
     content: "",
     status: "streaming",
+    model_label: modelLabel,
   });
   aiMessages.append(article);
   scrollChat(true);
@@ -358,7 +363,11 @@ async function consumeRunStream(url, options, hooks = {}) {
         }
         renderThreadOptions();
         if (hooks.onStarted && isViewing()) hooks.onStarted(event.data);
-        if (isViewing()) bubble = ensureStreamingBubble(event.data.message_id);
+        if (isViewing())
+          bubble = ensureStreamingBubble(
+            event.data.message_id,
+            event.data.model_label || null,
+          );
         renderAI();
       } else if (event.name === "snapshot") {
         targetThreadId = event.data.thread_id || targetThreadId;
@@ -454,6 +463,7 @@ async function openThread(threadId, { preserveError = false } = {}) {
   if (!keepBgStream) disconnectStream();
   activeThreadId = nextId;
   saveRememberedThreadId(activeThreadId);
+  modelCtrl?.syncForThread(activeThread());
   if (!preserveError) {
     aiError.hidden = true;
     aiError.textContent = "";
@@ -497,6 +507,7 @@ export async function loadThreads(preferredId, options = {}) {
     disconnectStream();
     activeThreadId = null;
     saveRememberedThreadId(null);
+    modelCtrl?.resetToDefault();
     renderThreadOptions();
     renderChat([]);
     renderAI();
@@ -512,10 +523,14 @@ export async function loadThreads(preferredId, options = {}) {
 }
 
 async function createThread(title) {
+  const modelPresetId = modelCtrl?.getSelectedId() || null;
   const data = await window.cm.fetchJSON(`/api/cards/${cardId}/ai-threads`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: title || "" }),
+    body: JSON.stringify({
+      title: title || "",
+      ...(modelPresetId ? { model_preset_id: modelPresetId } : {}),
+    }),
   });
   aiThreads.unshift(data.thread);
   activeThreadId = data.thread.id;
@@ -535,12 +550,17 @@ async function sendToNewThread(title, content) {
   aiError.textContent = "";
   renderAI();
 
+  const modelPresetId = modelCtrl?.getSelectedId() || null;
   await consumeRunStream(
     `/api/cards/${cardId}/ai-threads/send`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: title || "", content }),
+      body: JSON.stringify({
+        title: title || "",
+        content,
+        ...(modelPresetId ? { model_preset_id: modelPresetId } : {}),
+      }),
     },
     {
       onStarted: (data) => {
@@ -573,12 +593,16 @@ async function sendMessageText(text) {
   renderAI();
 
   const targetThreadId = activeThreadId;
+  const modelPresetId = modelCtrl?.getSelectedId() || null;
   await consumeRunStream(
     `/api/ai-threads/${targetThreadId}/messages`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({
+        content,
+        ...(modelPresetId ? { model_preset_id: modelPresetId } : {}),
+      }),
     },
     {
       threadId: targetThreadId,
@@ -612,9 +636,18 @@ async function retryThread() {
   renderAI();
 
   const targetThreadId = activeThreadId;
+  const modelPresetId = modelCtrl?.getSelectedId() || null;
   await consumeRunStream(
     `/api/ai-threads/${targetThreadId}/retry`,
-    { method: "POST" },
+    {
+      method: "POST",
+      ...(modelPresetId
+        ? {
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model_preset_id: modelPresetId }),
+          }
+        : {}),
+    },
     {
       threadId: targetThreadId,
       onStarted: () => {
@@ -668,6 +701,7 @@ async function stopGeneration() {
 async function newThread() {
   if (isBusy()) return;
   try {
+    modelCtrl?.resetToDefault();
     await createThread("");
     aiInput.focus();
   } catch (error) {
@@ -697,6 +731,8 @@ async function deleteThread() {
 
 export function initAIChat({ getBack, setBack }) {
   editorHandlers = { getBack, setBack };
+  modelCtrl = createModelController(aiModelSelect, activeThread);
+  modelCtrl.load();
   notifyTracker = createNotificationTracker({
     cardId,
     isViewingThread: (threadId) =>
@@ -723,6 +759,19 @@ export function initAIChat({ getBack, setBack }) {
   aiThreadSelect.addEventListener("change", () => {
     if (!aiThreadSelect.value) return;
     openThread(Number(aiThreadSelect.value));
+  });
+  aiModelSelect?.addEventListener("change", () => {
+    const nextModel = modelCtrl?.setSelectedId(aiModelSelect.value);
+    const thread = activeThread();
+    if (!thread || !nextModel) return;
+    thread.model_preset_id = nextModel;
+    window.cm
+      .fetchJSON(`/api/ai-threads/${thread.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model_preset_id: nextModel }),
+      })
+      .catch(() => {});
   });
   aiComposer.addEventListener("submit", (event) => {
     event.preventDefault();

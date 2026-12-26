@@ -43,6 +43,7 @@ def thread_dict(row, current_front_norm: str | None) -> dict:
         "id": row["id"],
         "kp_id": row["kp_id"],
         "title": row["title"] or "新对话",
+        "model_preset_id": row["model_preset_id"] if "model_preset_id" in row.keys() else None,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "message_count": row["message_count"] if "message_count" in row.keys() else 0,
@@ -73,26 +74,50 @@ def list_threads(card_id: int) -> list[dict]:
         return [thread_dict(row, card["front_norm"]) for row in rows]
 
 
-def create_thread(card_id: int) -> dict:
+def create_thread(card_id: int, model_preset_id: str | None = None) -> dict:
     with closing(connect()) as conn, conn:
         card = _card_row(conn, card_id)
         if card is None:
             raise LookupError("卡片不存在")
         now = utc_now()
+        preset_id = (model_preset_id or "").strip() or None
         cursor = conn.execute(
-            "INSERT INTO ai_thread(kp_id, title, front_norm, created_at, updated_at) "
-            "VALUES (?, '', ?, ?, ?)",
-            (card_id, card["front_norm"], now, now),
+            "INSERT INTO ai_thread(kp_id, title, front_norm, model_preset_id, created_at, updated_at) "
+            "VALUES (?, '', ?, ?, ?, ?)",
+            (card_id, card["front_norm"], preset_id, now, now),
         )
         return {
             "id": cursor.lastrowid,
             "kp_id": card_id,
             "title": "新对话",
+            "model_preset_id": preset_id,
             "created_at": now,
             "updated_at": now,
             "message_count": 0,
             "stale": False,
         }
+
+
+def set_thread_model(thread_id: int, model_preset_id: str | None) -> dict:
+    preset_id = (model_preset_id or "").strip() or None
+    with closing(connect()) as conn, conn:
+        row = conn.execute(
+            """
+            SELECT t.*, kp.front_norm AS current_front_norm
+            FROM ai_thread t JOIN knowledge_point kp ON kp.id = t.kp_id
+            WHERE t.id = ?
+            """,
+            (thread_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError("对话不存在")
+        conn.execute(
+            "UPDATE ai_thread SET model_preset_id = ? WHERE id = ?",
+            (preset_id, thread_id),
+        )
+        result = thread_dict(row, row["current_front_norm"])
+        result["model_preset_id"] = preset_id
+        return result
 
 
 def get_thread(thread_id: int) -> dict:
@@ -127,7 +152,7 @@ def list_messages(thread_id: int) -> list[dict]:
         ).fetchone() is None:
             raise LookupError("对话不存在")
         rows = conn.execute(
-            "SELECT id, role, content, status, created_at FROM ai_message "
+            "SELECT id, role, content, status, model_label, created_at FROM ai_message "
             "WHERE thread_id = ? ORDER BY id",
             (thread_id,),
         ).fetchall()
@@ -135,7 +160,11 @@ def list_messages(thread_id: int) -> list[dict]:
 
 
 def append_message(
-    thread_id: int, role: str, content: str, status: str = "done"
+    thread_id: int,
+    role: str,
+    content: str,
+    status: str = "done",
+    model_label: str | None = None,
 ) -> dict:
     with closing(connect()) as conn, conn:
         thread = conn.execute(
@@ -144,10 +173,11 @@ def append_message(
         if thread is None:
             raise LookupError("对话不存在")
         now = utc_now()
+        clean_label = (model_label or "").strip() or None
         cursor = conn.execute(
-            "INSERT INTO ai_message(thread_id, role, content, status, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (thread_id, role, content, status, now),
+            "INSERT INTO ai_message(thread_id, role, content, status, model_label, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (thread_id, role, content, status, clean_label, now),
         )
         title = thread["title"]
         if role == "user" and not title:
@@ -166,6 +196,7 @@ def append_message(
             "role": role,
             "content": content,
             "status": status,
+            "model_label": clean_label,
             "created_at": now,
         }
 
@@ -173,7 +204,7 @@ def append_message(
 def update_message(message_id: int, content: str, status: str) -> dict:
     with closing(connect()) as conn, conn:
         row = conn.execute(
-            "SELECT id, thread_id, created_at FROM ai_message WHERE id = ?",
+            "SELECT id, thread_id, model_label, created_at FROM ai_message WHERE id = ?",
             (message_id,),
         ).fetchone()
         if row is None:
@@ -193,6 +224,7 @@ def update_message(message_id: int, content: str, status: str) -> dict:
             "role": "assistant",
             "content": content,
             "status": status,
+            "model_label": row["model_label"],
             "created_at": row["created_at"],
         }
 
@@ -217,7 +249,7 @@ def sweep_streaming_messages() -> int:
 def latest_message(thread_id: int) -> dict | None:
     with closing(connect()) as conn:
         row = conn.execute(
-            "SELECT id, role, content, status, created_at FROM ai_message "
+            "SELECT id, role, content, status, model_label, created_at FROM ai_message "
             "WHERE thread_id = ? ORDER BY id DESC LIMIT 1",
             (thread_id,),
         ).fetchone()
@@ -263,7 +295,13 @@ def build_messages(settings: dict, thread_id: int) -> list[dict]:
     return [{"role": "system", "content": system}, *history]
 
 
-def client_for(settings: dict):
+def client_for(settings: dict, preset: dict | None = None):
+    if preset:
+        return answer._client(
+            settings,
+            model=preset.get("model") or None,
+            reasoning_effort=preset.get("reasoning_effort", ""),
+        )
     return answer._client(settings)
 
 

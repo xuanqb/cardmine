@@ -25,13 +25,28 @@ PROFILE_RULES = """使用规则：
 - 表述保持中性积极：强调交付能力、适应不同业务和业务理解，不贬低过往经历。"""
 
 
-def _client(settings: dict) -> AIClient:
+def _client(
+    settings: dict,
+    *,
+    model: str | None = None,
+    reasoning_effort: str | None = None,
+) -> AIClient:
     """答案模型可单独配置，留空时回退到通用的 Chat 配置。"""
+    resolved_model = (
+        model
+        if model is not None
+        else (settings.get("ai_answer_model") or settings.get("ai_chat_model", ""))
+    )
+    resolved_effort = (
+        reasoning_effort
+        if reasoning_effort is not None
+        else (settings.get("ai_answer_reasoning_effort") or "")
+    )
     return AIClient(
         settings.get("ai_answer_base_url") or settings.get("ai_base_url", ""),
         settings.get("ai_answer_api_key") or settings.get("ai_api_key", ""),
-        settings.get("ai_answer_model") or settings.get("ai_chat_model", ""),
-        reasoning_effort=settings.get("ai_answer_reasoning_effort") or "",
+        resolved_model,
+        reasoning_effort=resolved_effort,
     )
 
 

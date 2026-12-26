@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..ai import AIError, chat
+from ..ai import models as ai_models
 from ..db import connect
 from .cards import get_card
 from .settings import load_settings
@@ -52,15 +53,31 @@ _runs_lock = threading.Lock()
 
 class ThreadIn(BaseModel):
     title: str = ""
+    model_preset_id: str | None = None
+
+
+class ThreadPatchIn(BaseModel):
+    model_preset_id: str | None = None
 
 
 class MessageIn(BaseModel):
     content: str = Field(..., min_length=1)
+    model_preset_id: str | None = None
+
+
+class RetryIn(BaseModel):
+    model_preset_id: str | None = None
 
 
 class NewThreadMessageIn(BaseModel):
     title: str = ""
     content: str = Field(..., min_length=1)
+    model_preset_id: str | None = None
+
+
+class GatewayModelsIn(BaseModel):
+    base_url: str = ""
+    api_key: str = ""
 
 
 def _sse(event: str, payload: dict) -> str:
@@ -202,8 +219,11 @@ def _start_run_stream(
     client,
     messages: list[dict],
     started_payload: dict,
+    model_label: str | None = None,
 ) -> StreamingResponse:
-    placeholder = chat.append_message(thread_id, "assistant", "", "streaming")
+    placeholder = chat.append_message(
+        thread_id, "assistant", "", "streaming", model_label=model_label
+    )
     run = _ChatRun(
         card_id=card_id,
         thread_id=thread_id,
@@ -216,6 +236,8 @@ def _start_run_stream(
     run.task = asyncio.create_task(_execute_run(run, client, messages))
     started_payload["message_id"] = placeholder["id"]
     started_payload["thread_id"] = thread_id
+    if model_label:
+        started_payload["model_label"] = model_label
     return StreamingResponse(
         _iter_subscription(run, queue, ("started", started_payload)),
         media_type="text/event-stream",
@@ -237,11 +259,29 @@ async def stop_all_runs() -> None:
         )
 
 
-def _require_configured_client(settings: dict):
-    client = chat.client_for(settings)
+def _require_configured_client(settings: dict, preset: dict | None = None):
+    client = chat.client_for(settings, preset=preset)
     if not client.configured:
         raise HTTPException(status_code=400, detail="未配置 AI 模型，请先在设置页填写")
     return client
+
+
+@router.get("/ai/chat-models")
+def get_chat_models() -> dict:
+    return ai_models.list_chat_models(load_settings())
+
+
+@router.post("/ai/models")
+def fetch_models(payload: GatewayModelsIn) -> dict:
+    settings = load_settings()
+    try:
+        return ai_models.fetch_gateway_models(
+            settings, base_url=payload.base_url, api_key=payload.api_key
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except AIError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @router.get("/cards/{card_id}/ai-threads")
@@ -259,8 +299,10 @@ def list_threads(card_id: int) -> dict:
 
 @router.post("/cards/{card_id}/ai-threads")
 def create_thread(card_id: int, payload: ThreadIn) -> dict:
+    settings = load_settings()
+    preset = ai_models.resolve_chat_model(settings, payload.model_preset_id)
     try:
-        thread = chat.create_thread(card_id)
+        thread = chat.create_thread(card_id, model_preset_id=preset["id"])
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if payload.title.strip():
@@ -275,10 +317,23 @@ def create_thread(card_id: int, payload: ThreadIn) -> dict:
     return {"thread": thread}
 
 
+@router.patch("/ai-threads/{thread_id}")
+def update_thread(thread_id: int, payload: ThreadPatchIn) -> dict:
+    settings = load_settings()
+    preset = ai_models.resolve_chat_model(settings, payload.model_preset_id)
+    try:
+        thread = chat.set_thread_model(thread_id, preset["id"])
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    thread["generating"] = _get_run_by_thread(thread_id) is not None
+    return {"thread": thread}
+
+
 @router.post("/cards/{card_id}/ai-threads/send")
 async def create_thread_and_send(card_id: int, payload: NewThreadMessageIn):
     settings = load_settings()
-    client = _require_configured_client(settings)
+    preset = ai_models.resolve_chat_model(settings, payload.model_preset_id)
+    client = _require_configured_client(settings, preset)
     content = payload.content.strip()
     if not content:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
@@ -291,7 +346,7 @@ async def create_thread_and_send(card_id: int, payload: NewThreadMessageIn):
     _reserve_card(card_id)
     created_thread_id: int | None = None
     try:
-        thread = chat.create_thread(card_id)
+        thread = chat.create_thread(card_id, model_preset_id=preset["id"])
         created_thread_id = int(thread["id"])
         title = payload.title.strip()[:60]
         if title:
@@ -312,7 +367,12 @@ async def create_thread_and_send(card_id: int, payload: NewThreadMessageIn):
             thread_id=created_thread_id,
             client=client,
             messages=messages,
-            started_payload={"thread": thread, "user_message": user_message},
+            started_payload={
+                "thread": thread,
+                "user_message": user_message,
+                "model_preset_id": preset["id"],
+            },
+            model_label=preset["display_label"] if preset["model"] else None,
         )
     except Exception:
         _release_pending(card_id)
@@ -359,7 +419,13 @@ async def send_message(thread_id: int, payload: MessageIn):
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    client = _require_configured_client(settings)
+    requested_id = (
+        payload.model_preset_id
+        if payload.model_preset_id is not None
+        else thread.get("model_preset_id")
+    )
+    preset = ai_models.resolve_chat_model(settings, requested_id)
+    client = _require_configured_client(settings, preset)
     content = payload.content.strip()
     if not content:
         raise HTTPException(status_code=400, detail="消息内容不能为空")
@@ -367,6 +433,7 @@ async def send_message(thread_id: int, payload: MessageIn):
     card_id = int(thread["kp_id"])
     _reserve_card(card_id)
     try:
+        chat.set_thread_model(thread_id, preset["id"])
         user_message = chat.append_message(thread_id, "user", content)
         messages = chat.build_messages(settings, thread_id)
         return _start_run_stream(
@@ -374,7 +441,11 @@ async def send_message(thread_id: int, payload: MessageIn):
             thread_id=thread_id,
             client=client,
             messages=messages,
-            started_payload={"user_message": user_message},
+            started_payload={
+                "user_message": user_message,
+                "model_preset_id": preset["id"],
+            },
+            model_label=preset["display_label"] if preset["model"] else None,
         )
     except Exception:
         _release_pending(card_id)
@@ -382,14 +453,20 @@ async def send_message(thread_id: int, payload: MessageIn):
 
 
 @router.post("/ai-threads/{thread_id}/retry")
-async def retry_thread(thread_id: int):
+async def retry_thread(thread_id: int, payload: RetryIn | None = None):
     settings = load_settings()
     try:
         thread = chat.get_thread(thread_id)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    client = _require_configured_client(settings)
+    requested_id = (
+        payload.model_preset_id
+        if payload is not None and payload.model_preset_id is not None
+        else thread.get("model_preset_id")
+    )
+    preset = ai_models.resolve_chat_model(settings, requested_id)
+    client = _require_configured_client(settings, preset)
     card_id = int(thread["kp_id"])
     _reserve_card(card_id)
     try:
@@ -402,13 +479,18 @@ async def retry_thread(thread_id: int):
             raise HTTPException(
                 status_code=400, detail="只能重试未完成或尚未回复的消息"
             )
+        chat.set_thread_model(thread_id, preset["id"])
         messages = chat.build_messages(settings, thread_id)
         return _start_run_stream(
             card_id=card_id,
             thread_id=thread_id,
             client=client,
             messages=messages,
-            started_payload={"retried": True},
+            started_payload={
+                "retried": True,
+                "model_preset_id": preset["id"],
+            },
+            model_label=preset["display_label"] if preset["model"] else None,
         )
     except Exception:
         _release_pending(card_id)

@@ -32,6 +32,12 @@ export function createMessageElement(
   const role = document.createElement("span");
   role.textContent = message.role === "user" ? "我" : "AI";
   head.append(role);
+  if (message.role === "assistant" && message.model_label) {
+    const model = document.createElement("span");
+    model.className = "ai-message-model";
+    model.textContent = `· ${message.model_label}`;
+    head.append(model);
+  }
   if (message.status === "streaming") {
     const badge = document.createElement("span");
     badge.className = "ai-message-badge";

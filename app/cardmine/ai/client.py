@@ -123,6 +123,59 @@ class AIClient:
     def embeddings_configured(self) -> bool:
         return bool(self.embedding_base_url and self.embedding_model)
 
+    def _get(
+        self,
+        path: str,
+        timeout: int = 30,
+        base_url: str | None = None,
+        api_key: str | None = None,
+    ):
+        headers = {}
+        token = self.api_key if api_key is None else api_key
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        request = urllib.request.Request(
+            f"{(base_url or self.base_url)}{path}",
+            headers=headers,
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            raise AIError(f"AI 服务返回 HTTP {exc.code}: {body[:300]}") from exc
+        except urllib.error.URLError as exc:
+            raise AIError(f"无法连接 AI 服务: {exc.reason}") from exc
+        except TimeoutError as exc:
+            raise AIError("AI 服务响应超时") from exc
+        except json.JSONDecodeError as exc:
+            raise AIError("AI 服务返回了非 JSON 响应") from exc
+
+    def list_models(self, timeout: int = 30) -> list[dict]:
+        """调用 OpenAI 兼容的 GET /models，返回去重排序后的模型列表。"""
+        data = self._get("/models", timeout=timeout)
+        raw_items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(raw_items, list):
+            raise AIError("AI 服务 /models 响应缺少 data 列表")
+        seen: set[str] = set()
+        models: list[dict] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            model_id = str(item.get("id") or "").strip()
+            if not model_id or model_id in seen:
+                continue
+            seen.add(model_id)
+            models.append(
+                {
+                    "id": model_id,
+                    "owned_by": str(item.get("owned_by") or "").strip(),
+                }
+            )
+        models.sort(key=lambda item: item["id"].lower())
+        return models
+
     def _post(
         self,
         path: str,

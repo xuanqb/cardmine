@@ -403,6 +403,65 @@
                     </select>
                   </label>
                 </div>
+
+                <div class="ai-models-section" id="ai-models-section">
+                  <div class="ai-models-head">
+                    <div>
+                      <span class="ai-models-title">可切换对话模型</span>
+                      <p class="hint">
+                        复用上方生效的网关地址与 API Key；启用后可在卡片 AI
+                        对话抽屉直接切换，不影响默认模型。
+                      </p>
+                    </div>
+                    <button type="button" class="ghost" id="ai-models-fetch">
+                      拉取模型
+                    </button>
+                  </div>
+
+                  <p
+                    class="hint ai-models-status"
+                    id="ai-models-status"
+                    hidden
+                  ></p>
+
+                  <div class="ai-models-manual">
+                    <input
+                      type="text"
+                      id="ai-models-manual-input"
+                      autocomplete="off"
+                      placeholder="手动补录模型 ID（如 gpt-4.1）"
+                    />
+                    <button
+                      type="button"
+                      class="ghost"
+                      id="ai-models-manual-add"
+                    >
+                      添加
+                    </button>
+                  </div>
+
+                  <div
+                    class="ai-models-candidates-box"
+                    id="ai-models-candidates-box"
+                    hidden
+                  >
+                    <div class="ai-models-candidates-head">
+                      <input
+                        type="search"
+                        id="ai-models-search"
+                        autocomplete="off"
+                        placeholder="搜索拉取到的模型…"
+                      />
+                      <span class="hint" id="ai-models-candidates-count"></span>
+                    </div>
+                    <div
+                      class="ai-models-candidates"
+                      id="ai-models-candidates"
+                    ></div>
+                  </div>
+
+                  <div class="ai-models-selected" id="ai-models-selected"></div>
+                </div>
               </fieldset>
 
               <fieldset>
@@ -862,5 +921,6 @@
     <script src="/static/common.js"></script>
     <script src="/static/app.js"></script>
     <script src="/static/settings_index.js"></script>
+    <script src="/static/settings_models.js"></script>
   </body>
 </html>

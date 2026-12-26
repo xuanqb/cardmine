@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from ..ai import models as ai_models
 from ..db import connect
 
 router = APIRouter(prefix="/api", tags=["settings"])
@@ -20,6 +21,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "ai_answer_api_key": "",
     "ai_answer_model": "",
     "ai_answer_reasoning_effort": "",
+    "ai_answer_models": [],
     "ai_embedding_base_url": "",
     "ai_embedding_api_key": "",
     "ai_embedding_model": "",
@@ -50,6 +52,7 @@ class SettingsIn(BaseModel):
     ai_answer_api_key: str | None = None
     ai_answer_model: str | None = None
     ai_answer_reasoning_effort: str | None = None
+    ai_answer_models: list[dict[str, Any]] | None = None
     ai_embedding_base_url: str | None = None
     ai_embedding_api_key: str | None = None
     ai_embedding_model: str | None = None
@@ -79,6 +82,9 @@ def load_settings() -> dict[str, Any]:
             values[row["key"]] = json.loads(row["value"])
         except json.JSONDecodeError:
             continue
+    values["ai_answer_models"] = ai_models.normalize_presets(
+        values.get("ai_answer_models")
+    )
     return values
 
 
@@ -110,6 +116,14 @@ def update_settings(payload: SettingsIn) -> dict[str, Any]:
         "none",
     }:
         raise HTTPException(status_code=400, detail="不支持的思考关闭协议")
+
+    if "ai_answer_models" in updates:
+        try:
+            updates["ai_answer_models"] = ai_models.normalize_presets(
+                updates["ai_answer_models"], strict=True
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     merged = {**load_settings(), **updates}
     if merged["dup_high_threshold"] <= merged["dup_low_threshold"]:
