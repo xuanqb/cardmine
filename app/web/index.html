@@ -406,58 +406,24 @@
 
                 <div class="ai-models-section" id="ai-models-section">
                   <div class="ai-models-head">
-                    <div>
-                      <span class="ai-models-title">可切换对话模型</span>
+                    <div class="ai-models-title-wrap">
+                      <div class="ai-models-title-row">
+                        <span class="ai-models-title">可切换对话模型</span>
+                        <span
+                          class="ai-model-badge dirty"
+                          id="ai-models-dirty"
+                          hidden
+                          >有未保存改动</span
+                        >
+                      </div>
                       <p class="hint">
-                        复用上方生效的网关地址与 API Key；启用后可在卡片 AI
-                        对话抽屉直接切换，不影响默认模型。
+                        复用上方生效的网关地址与 API
+                        Key；对话抽屉按下方顺序显示，改完记得点底部「保存设置」。
                       </p>
                     </div>
-                    <button type="button" class="ghost" id="ai-models-fetch">
-                      拉取模型
+                    <button type="button" class="ghost" id="ai-models-manage">
+                      管理模型
                     </button>
-                  </div>
-
-                  <p
-                    class="hint ai-models-status"
-                    id="ai-models-status"
-                    hidden
-                  ></p>
-
-                  <div class="ai-models-manual">
-                    <input
-                      type="text"
-                      id="ai-models-manual-input"
-                      autocomplete="off"
-                      placeholder="手动补录模型 ID（如 gpt-4.1）"
-                    />
-                    <button
-                      type="button"
-                      class="ghost"
-                      id="ai-models-manual-add"
-                    >
-                      添加
-                    </button>
-                  </div>
-
-                  <div
-                    class="ai-models-candidates-box"
-                    id="ai-models-candidates-box"
-                    hidden
-                  >
-                    <div class="ai-models-candidates-head">
-                      <input
-                        type="search"
-                        id="ai-models-search"
-                        autocomplete="off"
-                        placeholder="搜索拉取到的模型…"
-                      />
-                      <span class="hint" id="ai-models-candidates-count"></span>
-                    </div>
-                    <div
-                      class="ai-models-candidates"
-                      id="ai-models-candidates"
-                    ></div>
                   </div>
 
                   <div class="ai-models-selected" id="ai-models-selected"></div>
@@ -913,6 +879,92 @@
             </div>
           </section>
         </main>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="ai-models-modal" hidden>
+      <div
+        class="modal ai-models-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ai-models-modal-title"
+      >
+        <div class="ai-models-modal-head">
+          <div>
+            <h2 id="ai-models-modal-title">管理对话模型</h2>
+            <p class="modal-hint ai-models-gateway" id="ai-models-gateway">
+              当前网关：未配置
+            </p>
+          </div>
+          <div class="ai-models-modal-head-actions">
+            <button type="button" class="ghost" id="ai-models-fetch">
+              拉取模型
+            </button>
+            <button type="button" class="ghost" id="ai-models-modal-close">
+              关闭
+            </button>
+          </div>
+        </div>
+
+        <p class="hint ai-models-status" id="ai-models-status" hidden></p>
+
+        <div class="ai-models-manual">
+          <input
+            type="text"
+            id="ai-models-manual-input"
+            autocomplete="off"
+            placeholder="手动补录模型 ID（如 gpt-4.1）"
+          />
+          <button type="button" class="ghost" id="ai-models-manual-add">
+            添加
+          </button>
+        </div>
+
+        <div class="ai-models-modal-toolbar">
+          <input
+            type="search"
+            id="ai-models-search"
+            autocomplete="off"
+            placeholder="搜索模型 ID 或来源…"
+          />
+          <div
+            class="ai-models-filter-tabs"
+            role="tablist"
+            aria-label="候选筛选"
+          >
+            <button
+              type="button"
+              class="ghost active"
+              id="ai-models-filter-all"
+              role="tab"
+              aria-selected="true"
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              class="ghost"
+              id="ai-models-filter-checked"
+              role="tab"
+              aria-selected="false"
+            >
+              已勾选
+            </button>
+          </div>
+          <span class="hint" id="ai-models-candidates-count"></span>
+        </div>
+
+        <div class="ai-models-candidates" id="ai-models-candidates"></div>
+
+        <div class="ai-models-modal-footer">
+          <span class="hint" id="ai-models-modal-summary"></span>
+          <div class="modal-actions">
+            <button type="button" class="ghost" id="ai-models-modal-cancel">
+              取消
+            </button>
+            <button type="button" id="ai-models-modal-apply">应用</button>
+          </div>
+        </div>
       </div>
     </div>
 
